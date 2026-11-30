@@ -8,7 +8,7 @@ local function open_fence(line)
     return vim.trim(line):match("^(```+)") or vim.trim(line):match("^(~~~+)")
 end
 
-local function body(text)
+function M.body(text)
     local lines, fence = vim.split(text, "\n", { plain = true }), nil
     for _, line in ipairs(lines) do
         local run = open_fence(line)
@@ -31,7 +31,7 @@ function M.lines(result)
     for index, turn in ipairs(result.turns) do
         if index > 1 then lines[#lines + 1] = "" end
         vim.list_extend(lines, { "## " .. (titles[turn.role] or turn.role), "" })
-        vim.list_extend(lines, body(turn.text))
+        vim.list_extend(lines, M.body(turn.text))
     end
     return lines
 end
