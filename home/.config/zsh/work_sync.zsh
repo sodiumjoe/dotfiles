@@ -1,25 +1,21 @@
+_work_invalid_project_dirs_script='[ -d "$1" ] || exit 0
+cd "$1" || exit
+for dir in */; do
+  dir="${dir%/}"
+  [ -d "$dir" ] || continue
+  [ -f "$dir/project.md" ] && continue
+  if find "$dir" \( -name .DS_Store -o -name "*.jsonl" -o -name .obsidian -o -name node_modules -o -name "fsmonitor--daemon*" \) -prune -o \( -type f -o -type l \) -name "*.md" -print | grep -q .; then
+    printf "%s\n" "$dir"
+  fi
+done | LC_ALL=C sort'
+
 _work_invalid_project_dirs() {
-  local projects_dir="$1"
-  local -a invalid_dirs=()
-  local dir
-
-  [[ -d "$projects_dir" ]] || return 0
-
-  for dir in "$projects_dir"/*(N/); do
-    [[ -f "$dir/project.md" ]] && continue
-    invalid_dirs+=("${dir:t}")
-  done
-
-  (( ${#invalid_dirs[@]} > 0 )) || return 0
-  printf '%s\n' "${invalid_dirs[@]}" | LC_ALL=C sort
+  sh -s "$1" <<< "$_work_invalid_project_dirs_script"
 }
 
 _devbox_remote_invalid_project_dirs() {
   local host="$1"
-  local remote_cmd='projects_dir="$HOME/stripe/work/projects"
-[ -d "$projects_dir" ] || exit 0
-find "$projects_dir" -mindepth 1 -maxdepth 1 -type d ! -exec test -f "{}/project.md" ";" -exec basename "{}" ";" | LC_ALL=C sort'
-  _devbox_ssh "$host" "$remote_cmd"
+  _devbox_ssh "$host" 'sh -s "$HOME/stripe/work/projects"' <<< "$_work_invalid_project_dirs_script"
 }
 
 _devbox_control_path() {

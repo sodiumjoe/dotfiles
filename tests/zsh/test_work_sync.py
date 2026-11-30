@@ -337,5 +337,50 @@ _devbox_sync_loop_stop "$2" || exit
             time.sleep(0.1)
 
 
+class WorkSyncPreflightTest(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(prefix="sync-preflight-")
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.remote_home = self.root / "remote"
+
+    def write(self, home, relative, contents=""):
+        path = home / "stripe/work/projects" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(contents)
+
+    def preflight(self):
+        setup = r'''
+source "$1"
+_devbox_ssh() { HOME="$SYNC_TEST_REMOTE_HOME" sh -c "$2"; }
+_devbox_sync_preflight host
+'''
+        env = dict(os.environ, HOME=str(self.root), SYNC_TEST_REMOTE_HOME=str(self.remote_home))
+        return subprocess.run(["zsh", "-f", "-c", setup, "test",
+                               str(ROOT / "home/.config/zsh/work_sync.zsh")],
+                              env=env, capture_output=True, text=True, timeout=10)
+
+    def test_directories_without_markdown_do_not_block_sync(self):
+        for home in (self.root, self.remote_home):
+            self.write(home, "real/project.md")
+            self.write(home, "archived/data/result.json")
+            (home / "stripe/work/projects/empty").mkdir()
+            self.write(home, "installed/node_modules/package/readme.md")
+        result = self.preflight()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_directories_with_markdown_but_no_project_block_sync(self):
+        self.write(self.remote_home, "real/project.md")
+        self.write(self.remote_home, "stray/notes/plan.md")
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("remote invalid project directories on host\n  stray\n", result.stderr)
+        self.write(self.root, "local stray/plan.md")
+        result = self.preflight()
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("local invalid project directories", result.stderr)
+        self.assertIn("  local stray\n", result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
