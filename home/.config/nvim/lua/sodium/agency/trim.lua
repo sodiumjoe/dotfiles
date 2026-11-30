@@ -116,7 +116,7 @@ function M.trim(manager, opts)
     local idle = opts and opts.idle
     local writer = manager.message_writer
     local bufnr = writer and writer.bufnr
-    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or not idle and not manager._agency_adopted then
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or not manager._agency_adopted then
         return 0
     end
     local n = vim.api.nvim_buf_line_count(bufnr)
