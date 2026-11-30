@@ -242,4 +242,16 @@ describe("Agency transcript", function()
             )
         )
     end)
+
+    it("opens a transcript whose reply decodes a null reason as nil", function()
+        vim.cmd("AgencyTranscript")
+        local decoded = vim.deepcopy(transcript)
+        decoded.reason = nil
+        reply({ result = decoded })
+        assert.is_true(vim.wait(1000, function()
+            return require("sodium.agency.screen").document_window() ~= nil
+        end))
+        assert.are.same({}, notices)
+        assert.are.same(rendered, vim.api.nvim_buf_get_lines(select(1, shown()), 0, -1, false))
+    end)
 end)
