@@ -449,6 +449,16 @@ describe("Agency chat trimming", function()
         assert.is_nil(find(after, "question 1"))
     end)
 
+    it("trims on idle in a session attached before the adoption flag existed", function()
+        f.manager._agency_adopting = nil
+        turns(1, 8, 2)
+        local before = lines()
+        f.state("t8", "idle")
+        local after = lines()
+        assert.is_true(#after < Trim.TARGET)
+        assert.is_true(assert_trimmed(before, after) > 0)
+    end)
+
     it("moves only cursors in the removed range to the marker", function()
         turns(1, 8, 2)
         local chat = f.manager.widget.win_nrs.chat
