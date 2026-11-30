@@ -173,6 +173,13 @@ test("a slash command first prompt reads as the command", async t => {
   assert.equal(await claudeFirst(t, [claudeLine("user", textBlocks("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", "<environment_info>x</environment_info>"))]), "/model")
 })
 
+test("a slash command first prompt is cleaned and capped like other prompts", async t => {
+  assert.equal(await claudeFirst(t, [claudeLine("user", "<command-name>/brainstorm</command-name><command-args>fix\u0007 the\u200b table</command-args>")]), "/brainstorm fix the table")
+  const long = await claudeFirst(t, [claudeLine("user", "<command-name>/brainstorm</command-name><command-args>" + "a".repeat(70000) + "</command-args>")])
+  assert.equal([...long!].length, 65536)
+  assert.ok(long!.endsWith("…"))
+})
+
 test("compaction summaries are not the first prompt", async t => {
   assert.equal(await claudeFirst(t, [
     claudeLine("user", "summary of earlier work", { isCompactSummary: true }),
