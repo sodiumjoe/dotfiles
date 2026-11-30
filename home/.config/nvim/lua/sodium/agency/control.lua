@@ -69,7 +69,7 @@ end
 
 function M.transcript(result)
     assert(result.state == "transcript" and type(result.turns) == "table" and vim.islist(result.turns) and type(result.truncated) == "boolean")
-    assert(result.reason == vim.NIL or type(result.reason) == "string")
+    assert(result.reason == nil or result.reason == vim.NIL or type(result.reason) == "string")
     for _, turn in ipairs(result.turns) do assert((turn.role == "user" or turn.role == "agent") and type(turn.text) == "string") end
 end
 
