@@ -220,7 +220,7 @@ function promptOf(raw: string): string {
   const name = /<command-name>\s*(\/[^<\s]+)\s*<\/command-name>/.exec(raw)
   if (!name) return cleanTranscriptText(raw)
   const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(raw)?.[1]?.trim()
-  return args ? name[1] + " " + args : name[1]!
+  return cleanTranscriptText(args ? name[1] + " " + args : name[1]!)
 }
 
 export async function sessionFirstPrompt(ref: SessionRef, homes: SessionHomes, codexFiles?: Map<string, string>): Promise<string | null> {

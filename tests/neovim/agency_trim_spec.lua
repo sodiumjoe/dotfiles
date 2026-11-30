@@ -876,6 +876,38 @@ describe("Agency chat trimming", function()
             assert.is_true(#after < Trim.TARGET)
         end)
 
+        it("cuts past an unfinished tool block of the run when the idle trim sent the request", function()
+            user("question 1")
+            for i = 1, 4 do
+                tool("a" .. i)
+            end
+            tool("wait", 2, "pending")
+            for i = 1, 6 do
+                tool("b" .. i)
+            end
+            assert.are.equal(0, Trim.trim(f.manager, { idle = true }))
+            f.flush()
+            held()
+            reply(first("why does this happen"))
+            local after = lines()
+            assert.are.equal(4, Trim.marker_row(bufnr))
+            assert.is_nil(find(after, tool_header("wait")))
+            assert.is_true(#after < Trim.TARGET)
+        end)
+
+        it("leaves a buffer unchanged when the pin would be longer than the cut", function()
+            user("question 1")
+            agent(answer(1, 1))
+            user("question 2")
+            agent(answer(2, 100))
+            f.state("t2", "idle")
+            held()
+            local before = lines()
+            reply(first(table.concat(body("prompt", 20), "\n")))
+            assert.are.same(before, lines())
+            assert.is_nil(Trim.marker_row(bufnr))
+        end)
+
         it("keeps the reader's view when the pin is inserted above the kept content", function()
             turns(1, 8, 2)
             local win = f.manager.widget.win_nrs.chat

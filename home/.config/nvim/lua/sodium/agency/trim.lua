@@ -20,7 +20,7 @@ local function pin_lines(text)
     return lines
 end
 
-local function request_first_prompt(manager)
+local function request_first_prompt(manager, idle)
     local token = {}
     manager._agency_first_prompt_pending = token
     require("sodium.agency.roster").request(
@@ -44,7 +44,7 @@ local function request_first_prompt(manager)
                 manager._agency_first_prompt = type(text) == "string" and text ~= "" and text or nil
             end
             manager._agency_first_prompt_pending = nil
-            require("sodium.agency.trim").trim(manager)
+            require("sodium.agency.trim").trim(manager, { idle = idle and not manager.is_generating })
         end,
         { timeout_ms = 15000 }
     )
@@ -167,7 +167,7 @@ function M.trim(manager, opts)
     end
     local pinned, pin = vim.b[bufnr].agency_pinned, nil
     if pinned == nil and not manager._agency_first_prompt_known and not manager._agency_first_prompt_failed then
-        request_first_prompt(manager)
+        request_first_prompt(manager, idle)
         return 0
     end
     local start, finish = mark_row(bufnr, START), mark_row(bufnr, END)
@@ -218,7 +218,7 @@ function M.trim(manager, opts)
             break
         end
     end
-    if points[1] >= cut then
+    if points[1] >= cut or (pin and cut - 1 <= #pin) then
         return 0
     end
     local top = pinned and finish + 1 or 0
