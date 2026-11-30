@@ -1,6 +1,6 @@
 import { stat } from "node:fs/promises"
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
-import { codexSessionFiles, liveExcerpt, sessionExcerpt, sessionFile, sessionSettings, sessionSummary, sessionTranscript, type ConversationExcerpt, type RecordedSettings, type ExcerptTurn, type SessionHomes, type SessionRef } from "../agent/excerpt.js"
+import { codexSessionFiles, liveExcerpt, sessionExcerpt, sessionFile, sessionFirstPrompt, sessionSettings, sessionSummary, sessionTranscript, type ConversationExcerpt, type RecordedSettings, type ExcerptTurn, type SessionHomes, type SessionRef } from "../agent/excerpt.js"
 import { absolutePath, id, object, providerId, type ProviderId } from "../config/validate.js"
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
@@ -8,7 +8,8 @@ export type LiveRow = { activity: Activity; handlerGeneration: string; providerG
 export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
-export type Roster = { entry(agentId: string): Promise<IndexEntry | null>; sessionPath(entry: IndexEntry): Promise<string | null>; recorded(entry: IndexEntry): Promise<RecordedSettings>; history(entry: IndexEntry): Promise<History>; changed(sessionId: string): void; rows(table: LiveTable): Promise<RosterRow[]>; row(table: LiveTable, agentId: string): Promise<RosterRow | null>; excerpt(table: LiveTable, agentId: string, turns: number): Promise<ConversationExcerpt | null>; transcript(agentId: string): Promise<Transcript | null> }
+export type FirstPrompt = { state: "first-prompt"; agentId: string; text: string | null }
+export type Roster = { entry(agentId: string): Promise<IndexEntry | null>; sessionPath(entry: IndexEntry): Promise<string | null>; recorded(entry: IndexEntry): Promise<RecordedSettings>; history(entry: IndexEntry): Promise<History>; changed(sessionId: string): void; rows(table: LiveTable): Promise<RosterRow[]>; row(table: LiveTable, agentId: string): Promise<RosterRow | null>; excerpt(table: LiveTable, agentId: string, turns: number): Promise<ConversationExcerpt | null>; transcript(agentId: string): Promise<Transcript | null>; firstPrompt(agentId: string): Promise<FirstPrompt | null> }
 
 export function currentSettings(agent: LiveAgent): { model: string | null; mode: string | null } {
   let snapshot
@@ -99,6 +100,11 @@ export function createRoster(input: { index: AgentIndex; homes: SessionHomes }):
       if (!found) return null
       const read = await sessionTranscript(ref(found), input.homes, found.backendId === "codex-acp" ? await files([found]) : undefined)
       return { state: "transcript", agentId, turns: read?.turns ?? [], truncated: read?.truncated ?? false, reason: read ? null : "No conversation history file" }
+    },
+    async firstPrompt(agentId) {
+      const found = await entry(agentId)
+      if (!found) return null
+      return { state: "first-prompt", agentId, text: await sessionFirstPrompt(ref(found), input.homes, found.backendId === "codex-acp" ? await files([found]) : undefined) }
     },
   }
 }

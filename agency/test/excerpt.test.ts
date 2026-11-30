@@ -3,7 +3,7 @@ import test from "node:test"
 import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { claudeTurns, codexTurns, historyExcerpt, historySummary, liveExcerpt, sessionExcerpt, sessionTranscript } from "../src/agent/excerpt.js"
+import { claudeTurns, codexTurns, historyExcerpt, historySummary, liveExcerpt, sessionExcerpt, sessionFirstPrompt, sessionTranscript } from "../src/agent/excerpt.js"
 import type { AgentRecordV3 } from "../src/agent/types.js"
 
 const codexLine = (role: string, type: string, text: string) => JSON.stringify({ type: "response_item", payload: { type: "message", role, content: [{ type, text }] } })
@@ -120,4 +120,71 @@ test("a transcript keeps line structure and joins a reply's records with a blank
   const excerpt = await sessionExcerpt(ref, homes, 4)
   assert.equal(excerpt.turns.length, 3)
   assert.ok(excerpt.turns.every(turn => !turn.text.includes("\n")))
+})
+
+async function claudeFirst(t: test.TestContext, lines: string[]) {
+  const root = await mkdtemp(join(tmpdir(), "agency-first-")), claudeHome = join(root, "claude")
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(claudeHome, "projects", "-work-repo"), { recursive: true })
+  await writeFile(join(claudeHome, "projects", "-work-repo", "claude-f.jsonl"), lines.join("\n"))
+  return sessionFirstPrompt({ backendId: "claude-agent-acp", cwd: "/work/repo", sessionId: "claude-f" }, { codexHome: join(root, "codex"), claudeHome })
+}
+const textBlocks = (...texts: string[]) => texts.map(text => ({ type: "text", text }))
+
+test("the first prompt keeps its line breaks and skips records that clean to nothing", async t => {
+  const wanted = "why does this fail?\n\n```ts\nconst a = 1\n  indented()\n```\nthanks"
+  assert.equal(await claudeFirst(t, [
+    claudeLine("user", "<system-reminder>injected</system-reminder>"),
+    claudeLine("user", wanted),
+    claudeLine("assistant", [{ type: "text", text: "answer" }]),
+    claudeLine("user", "second"),
+  ]), wanted)
+})
+
+test("the first prompt is one record, not merged", async t => {
+  assert.equal(await claudeFirst(t, [claudeLine("user", "one"), claudeLine("user", "two"), claudeLine("assistant", [{ type: "text", text: "a" }])]), "one")
+})
+
+test("the first prompt is null when it lies beyond the head", async t => {
+  const filler = claudeLine("assistant", [{ type: "text", text: "x".repeat(100000) }])
+  assert.equal(await claudeFirst(t, [...Array.from({ length: 12 }, () => filler), claudeLine("user", "late")]), null)
+})
+
+test("the first prompt of a Codex session is its first user message", async t => {
+  const root = await mkdtemp(join(tmpdir(), "agency-first-")), codexHome = join(root, "codex")
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const day = join(codexHome, "sessions", "2026", "11", "17")
+  await mkdir(day, { recursive: true })
+  await writeFile(join(day, "rollout-2026-11-17T10-00-00-codex-f.jsonl"), [
+    codexLine("user", "input_text", "<environment_context>cwd</environment_context>"),
+    codexLine("user", "input_text", "line one\n\nline two"),
+    codexLine("assistant", "output_text", "ok"),
+    codexLine("user", "input_text", "later"),
+  ].join("\n"))
+  assert.equal(await sessionFirstPrompt({ backendId: "codex-acp", cwd: "/work/repo", sessionId: "codex-f" }, { codexHome, claudeHome: join(root, "claude") }), "line one\n\nline two")
+})
+
+test("the first prompt is the typed text, not the context blocks after it", async t => {
+  assert.equal(await claudeFirst(t, [claudeLine("user", textBlocks("fix the table\nplease", "<environment_info>cwd</environment_info>", "<agentic_selected_code>\nlet a\n</agentic_selected_code>"))]), "fix the table\nplease")
+})
+
+test("a slash command first prompt reads as the command", async t => {
+  assert.equal(await claudeFirst(t, [claudeLine("user", "<command-name>/brainstorm</command-name><command-args>fix the table</command-args>")]), "/brainstorm fix the table")
+  assert.equal(await claudeFirst(t, [claudeLine("user", textBlocks("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", "<environment_info>x</environment_info>"))]), "/model")
+})
+
+test("compaction summaries are not the first prompt", async t => {
+  assert.equal(await claudeFirst(t, [
+    claudeLine("user", "summary of earlier work", { isCompactSummary: true }),
+    claudeLine("user", "caveat", { isMeta: true }),
+    claudeLine("user", "shown only", { isVisibleInTranscriptOnly: true }),
+    claudeLine("user", "real prompt"),
+  ]), "real prompt")
+})
+
+test("a session with no file or no user record has no first prompt", async t => {
+  assert.equal(await claudeFirst(t, [claudeLine("assistant", [{ type: "text", text: "hi" }])]), null)
+  const root = await mkdtemp(join(tmpdir(), "agency-first-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal(await sessionFirstPrompt({ backendId: "claude-agent-acp", cwd: "/work/repo", sessionId: "absent" }, { codexHome: join(root, "codex"), claudeHome: join(root, "claude") }), null)
 })
