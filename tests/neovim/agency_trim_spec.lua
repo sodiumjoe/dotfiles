@@ -5,14 +5,17 @@ describe("Agency chat trimming", function()
     local f, writer, bufnr, Trim, limits, native_trim, prompt
     local user_header = string.format("## %s User", require("agentic.config").chat_icons.user)
     local MARKER = "󰁝 Earlier conversation hidden · <CR> to read the transcript"
+    local function open(opts)
+        f = require("fixtures.agency_native").new(opts)
+        writer = f.manager.message_writer
+        bufnr = writer.bufnr
+        prompt = nil
+    end
     before_each(function()
         Trim = require("sodium.agency.trim")
         limits, native_trim = { Trim.LIMIT, Trim.TARGET, Trim.DELAY }, Trim.trim
         Trim.LIMIT, Trim.TARGET, Trim.DELAY = 60, 40, 20
-        f = require("fixtures.agency_native").new()
-        writer = f.manager.message_writer
-        bufnr = writer.bufnr
-        prompt = nil
+        open()
     end)
     after_each(function()
         Trim.LIMIT, Trim.TARGET, Trim.DELAY = unpack(limits)
@@ -451,6 +454,9 @@ describe("Agency chat trimming", function()
 
     it("trims on idle in a session attached before the adoption flag existed", function()
         f.manager._agency_adopting = nil
+        assert.is_nil(f.manager._agency_first_prompt_pending)
+        assert.is_nil(f.manager._agency_first_prompt_known)
+        assert.is_nil(f.manager._agency_first_prompt_failed)
         turns(1, 8, 2)
         local before = lines()
         f.state("t8", "idle")
@@ -463,9 +469,14 @@ describe("Agency chat trimming", function()
         turns(1, 8, 2)
         local chat = f.manager.widget.win_nrs.chat
         local other = vim.api.nvim_open_win(bufnr, false, { split = "below", win = chat })
+        f.flush()
         vim.api.nvim_win_set_cursor(chat, { find(lines(), "question 1"), 0 })
         vim.api.nvim_win_set_cursor(other, { find(lines(), "answer 2.1"), 0 })
-        assert.is_true(Trim.trim(f.manager, { idle = true }) > 0)
+        assert.are.equal(0, Trim.trim(f.manager, { idle = true }))
+        assert.is_truthy(find(lines(), "answer 2.1"))
+        f.flush()
+        assert.is_true(f.manager._agency_first_prompt_failed)
+        assert.is_true(vim.b[bufnr].agency_marker)
         assert.is_nil(find(lines(), "answer 2.1"))
         assert.are.equal(
             "question 1",
@@ -553,12 +564,19 @@ describe("Agency chat trimming", function()
             tool("t" .. i, 2)
         end
         settle()
-        assert.are.equal(1, calls)
+        local requests = 0
+        for _, frame in ipairs(f.frames) do
+            if frame.method == "agency/first-prompt" then
+                requests = requests + 1
+            end
+        end
+        assert.are.equal(1, requests)
+        assert.are.equal(2, calls)
         assert.are.equal(#prompt, Trim.marker_row(bufnr))
         tool("last", 2)
         require("agentic.session_registry").destroy(f.manager.session_key)
         settle()
-        assert.are.equal(1, calls)
+        assert.are.equal(2, calls)
     end)
 
     it("trims a replayed single-turn chat at tool blocks on the replay flush", function()
@@ -648,5 +666,280 @@ describe("Agency chat trimming", function()
         assert.are.equal(4, Trim.marker_row(bufnr))
         assert.are.equal(MARKER, after[5])
         assert.is_true(is_header(after[6]))
+    end)
+
+    describe("with the Handler's first prompt", function()
+        local control = require("fixtures.agency_control")
+        before_each(function()
+            f.close()
+            open({ first_prompt = "manual" })
+        end)
+        local function reply(body, frame)
+            frame = frame or f.request("agency/first-prompt")
+            f.client:_handle_message(vim.tbl_extend("force", { id = frame.id }, body))
+            f.flush()
+        end
+        local function first(text, agent)
+            return { result = { state = "first-prompt", agentId = agent or control.target_a.agentId, text = text } }
+        end
+        local function replay(opening)
+            for i = 1, 8 do
+                deliver(chunk(i == 1 and opening or "question " .. i, "user_message_chunk"), true)
+                deliver(chunk(answer(i, 2)), true)
+            end
+            f.flush()
+        end
+        local function held()
+            assert.is_true(#lines() > Trim.LIMIT)
+            assert.is_nil(Trim.marker_row(bufnr))
+            assert.is_nil(vim.b[bufnr].agency_marker)
+            assert.is_truthy(f.manager._agency_first_prompt_pending)
+        end
+        local function requests()
+            local count = 0
+            for _, frame in ipairs(f.frames) do
+                if frame.method == "agency/first-prompt" then
+                    count = count + 1
+                end
+            end
+            return count
+        end
+        local function reattach()
+            local moved = vim.deepcopy(control.target_a)
+            moved.handlerGeneration, moved.providerGeneration = control.id(20), control.id(21)
+            local row = control.agent(moved)
+            row.record.definition.cwd = vim.fn.getcwd()
+            local target = require("sodium.agency.rebind").reattach(f.manager, row)
+            f.flush()
+            f.client:_handle_message({
+                id = f.request("session/load").id,
+                result = {
+                    sessionId = "agency:" .. moved.agentId,
+                    _meta = {
+                        agency = {
+                            version = 1,
+                            binding = moved,
+                            backendId = "codex-acp",
+                            configuration = { configOptions = {}, availableCommands = {} },
+                        },
+                    },
+                },
+            })
+            f.flush()
+            return target
+        end
+
+        it("pins the Handler's first prompt over a replay that begins at a later prompt", function()
+            replay("ok what's next")
+            held()
+            assert.are.same({ agentId = control.target_a.agentId }, f.request("agency/first-prompt").params)
+            reply(first("why does this happen"))
+            local after = lines()
+            assert.are.same({ user_header, "", "why does this happen", "" }, vim.list_slice(after, 1, 4))
+            assert.are.equal(MARKER, after[5])
+            assert.are.equal(4, Trim.marker_row(bufnr))
+            assert.is_true(vim.b[bufnr].agency_pinned)
+            assert.is_nil(f.manager._agency_first_prompt_pending)
+            assert.is_nil(find(after, "ok what's next"))
+            assert.is_true(is_header(after[6]))
+            assert.is_true(#after < Trim.TARGET)
+        end)
+
+        it("keeps the Handler's pin across later trims without asking again", function()
+            replay("ok what's next")
+            reply(first("why does this happen"))
+            local pinned = { user_header, "", "why does this happen", "" }
+            turns(9, 16, 2)
+            local before = lines()
+            f.state("t16", "idle")
+            local after = lines()
+            assert.is_true(assert_trimmed(before, after, pinned) > 0)
+            assert.are.same(pinned, vim.list_slice(after, 1, 4))
+            assert.are.equal(1, requests())
+        end)
+
+        it("falls back to the prompt in the buffer when the Handler does not serve the first prompt", function()
+            replay("ok what's next")
+            held()
+            reply({ error = { code = -32601, message = "Method not found" } })
+            local after = lines()
+            assert.is_true(f.manager._agency_first_prompt_failed)
+            assert.is_nil(f.manager._agency_first_prompt_known)
+            assert.are.same({ user_header, "", "ok what's next", "" }, vim.list_slice(after, 1, 4))
+            assert.are.equal(MARKER, after[5])
+            assert.are.equal(4, Trim.marker_row(bufnr))
+        end)
+
+        it("falls back to the prompt in the buffer when the first prompt request times out", function()
+            replay("ok what's next")
+            held()
+            reply({ error = { code = f.client.ERROR_CODES.TIMEOUT_ERROR, message = "agency/first-prompt timed out" } })
+            local after = lines()
+            assert.is_true(f.manager._agency_first_prompt_failed)
+            assert.are.same({ user_header, "", "ok what's next", "" }, vim.list_slice(after, 1, 4))
+            assert.are.equal(MARKER, after[5])
+        end)
+
+        it("pins nothing when the Handler has no first prompt", function()
+            replay("ok what's next")
+            reply(first(nil))
+            local after = lines()
+            assert.is_true(f.manager._agency_first_prompt_known)
+            assert.is_nil(f.manager._agency_first_prompt)
+            assert.are.equal(0, Trim.marker_row(bufnr))
+            assert.is_false(vim.b[bufnr].agency_pinned)
+            assert.are.equal(MARKER, after[1])
+            assert.is_nil(find(after, "ok what's next"))
+        end)
+
+        it("pins nothing when the Handler's first prompt is too long to pin", function()
+            replay("ok what's next")
+            local long = {}
+            for i = 1, Trim.TARGET do
+                long[i] = "long line " .. i
+            end
+            reply(first(table.concat(long, "\n")))
+            local after = lines()
+            assert.are.equal(0, Trim.marker_row(bufnr))
+            assert.is_false(vim.b[bufnr].agency_pinned)
+            assert.are.equal(MARKER, after[1])
+            assert.is_nil(find(after, "long line 1"))
+            assert.is_true(#after < Trim.TARGET)
+        end)
+
+        it("pins a multi-line first prompt with a fenced code block whole", function()
+            replay("ok what's next")
+            reply(first("look at this\n```lua\nlocal x = 1\n\nreturn x\n```\nwhy does it fail"))
+            local after = lines()
+            assert.are.same({
+                user_header,
+                "",
+                "look at this",
+                "```lua",
+                "local x = 1",
+                "",
+                "return x",
+                "```",
+                "why does it fail",
+                "",
+            }, vim.list_slice(after, 1, 10))
+            assert.are.equal(MARKER, after[11])
+            assert.are.equal(10, Trim.marker_row(bufnr))
+        end)
+
+        it("closes an unclosed code fence in the pinned first prompt", function()
+            replay("ok what's next")
+            reply(first("run this\n~~~sh\nmake test"))
+            local after = lines()
+            assert.are.same(
+                { user_header, "", "run this", "~~~sh", "make test", "~~~", "" },
+                vim.list_slice(after, 1, 7)
+            )
+            assert.are.equal(MARKER, after[8])
+            assert.are.equal(7, Trim.marker_row(bufnr))
+        end)
+
+        it("pins the first prompt of a new session once it is trimmed", function()
+            require("sodium.agency").new(nil, { backend_id = "codex-acp" })
+            f.flush()
+            local target = control.target_b
+            f.client:_handle_message({
+                id = f.request("session/new").id,
+                result = {
+                    sessionId = "agency:" .. target.agentId,
+                    _meta = {
+                        agency = {
+                            version = 1,
+                            binding = target,
+                            backendId = "codex-acp",
+                            configuration = { configOptions = {}, availableCommands = {} },
+                        },
+                    },
+                },
+            })
+            f.flush()
+            local manager = require("agentic.session_registry").current()
+            assert.are.same(target, manager._agency_binding)
+            f.manager, writer, bufnr = manager, manager.message_writer, manager.message_writer.bufnr
+            assert.are.equal(0, requests())
+            turns(1, 8, 2)
+            assert.are.equal(0, Trim.trim(manager, { idle = true }))
+            f.flush()
+            held()
+            local frame = f.request("agency/first-prompt")
+            assert.are.same({ agentId = target.agentId }, frame.params)
+            reply(first("question 1", target.agentId), frame)
+            local after = lines()
+            assert.are.same({ user_header, "", "question 1", "" }, vim.list_slice(after, 1, 4))
+            assert.are.equal(MARKER, after[5])
+            assert.are.equal(4, Trim.marker_row(bufnr))
+            assert.is_true(#after < Trim.TARGET)
+        end)
+
+        it("keeps the reader's view when the pin is inserted above the kept content", function()
+            turns(1, 8, 2)
+            local win = f.manager.widget.win_nrs.chat
+            local cursor = find(lines(), "answer 7.1")
+            local top
+            vim.api.nvim_win_call(win, function()
+                vim.api.nvim_win_set_cursor(win, { cursor, 0 })
+                vim.fn.winrestview({ topline = cursor - 2 })
+                top = vim.fn.getline(vim.fn.line("w0"))
+            end)
+            f.state("t8", "idle")
+            held()
+            reply(first("first line\nsecond line\nthird line"))
+            assert.are.equal(6, Trim.marker_row(bufnr))
+            assert.is_nil(find(lines(), "answer 1.1"))
+            vim.api.nvim_win_call(win, function()
+                assert.are.equal(top, vim.fn.getline(vim.fn.line("w0")))
+                assert.are.equal("answer 7.1", vim.fn.getline("."))
+            end)
+        end)
+
+        it("writes nothing when the first prompt arrives after the session was destroyed", function()
+            turns(1, 8, 2)
+            f.state("t8", "idle")
+            held()
+            local manager, frame = f.manager, f.request("agency/first-prompt")
+            require("agentic.session_registry").destroy(manager.session_key)
+            f.flush()
+            vim.v.errmsg = ""
+            reply(first("question 1"), frame)
+            assert.are.equal("", vim.v.errmsg)
+            assert.is_true(manager._destroyed)
+            assert.is_nil(manager._agency_first_prompt_known)
+            assert.is_nil(manager._agency_first_prompt)
+            assert.is_truthy(manager._agency_first_prompt_pending)
+        end)
+
+        it("ignores a stale first prompt reply after the session is adopted again", function()
+            turns(1, 8, 2)
+            f.state("t8", "idle")
+            held()
+            local source, stale = f.manager, f.request("agency/first-prompt")
+            local target = reattach()
+            assert.is_not.equal(source, target)
+            assert.is_true(source._destroyed)
+            f.manager, writer, bufnr = target, target.message_writer, target.message_writer.bufnr
+            turns(1, 8, 2)
+            assert.are.equal(0, Trim.trim(target, { idle = true }))
+            f.flush()
+            held()
+            local fresh = f.request("agency/first-prompt")
+            assert.is_not.equal(stale.id, fresh.id)
+            local before = lines()
+            vim.v.errmsg = ""
+            reply(first("stale prompt"), stale)
+            assert.are.equal("", vim.v.errmsg)
+            assert.are.same(before, lines())
+            assert.is_nil(target._agency_first_prompt_known)
+            assert.is_nil(Trim.marker_row(bufnr))
+            reply(first("why does this happen"), fresh)
+            local after = lines()
+            assert.are.same({ user_header, "", "why does this happen", "" }, vim.list_slice(after, 1, 4))
+            assert.are.equal(4, Trim.marker_row(bufnr))
+            assert.is_nil(find(after, "stale prompt"))
+        end)
     end)
 end)

@@ -13,6 +13,43 @@ local function finished(status)
     return status == "completed" or status == "failed"
 end
 
+local function pin_lines(text)
+    local lines = { string.format("## %s User", require("agentic.config").chat_icons.user), "" }
+    vim.list_extend(lines, require("sodium.agency.transcript").body(text))
+    lines[#lines + 1] = ""
+    return lines
+end
+
+local function request_first_prompt(manager)
+    local token = {}
+    manager._agency_first_prompt_pending = token
+    require("sodium.agency.roster").request(
+        "agency/first-prompt",
+        { agentId = require("sodium.agency.control").agent_id(manager.session_id) },
+        function(err, envelope)
+            local writer = manager.message_writer
+            if
+                manager._destroyed
+                or not writer
+                or not vim.api.nvim_buf_is_valid(writer.bufnr)
+                or manager._agency_first_prompt_pending ~= token
+            then
+                return
+            end
+            if err then
+                manager._agency_first_prompt_failed = true
+            else
+                local text = envelope.result.text
+                manager._agency_first_prompt_known = true
+                manager._agency_first_prompt = type(text) == "string" and text ~= "" and text or nil
+            end
+            manager._agency_first_prompt_pending = nil
+            require("sodium.agency.trim").trim(manager)
+        end,
+        { timeout_ms = 15000 }
+    )
+end
+
 function M.marker_row(bufnr)
     if not vim.b[bufnr].agency_marker then
         return nil
@@ -125,12 +162,22 @@ function M.trim(manager, opts)
         return 0
     end
     local n = vim.api.nvim_buf_line_count(bufnr)
-    if n <= M.LIMIT then
+    if n <= M.LIMIT or manager._agency_first_prompt_pending then
+        return 0
+    end
+    local pinned, pin = vim.b[bufnr].agency_pinned, nil
+    if pinned == nil and not manager._agency_first_prompt_known and not manager._agency_first_prompt_failed then
+        request_first_prompt(manager)
         return 0
     end
     local start, finish = mark_row(bufnr, START), mark_row(bufnr, END)
-    local pinned = vim.b[bufnr].agency_pinned
-    if pinned == nil then
+    if pinned == nil and manager._agency_first_prompt then
+        pin = pin_lines(manager._agency_first_prompt)
+        pin = #pin < M.TARGET and pin or nil
+        pinned = false
+    elseif pinned == nil and manager._agency_first_prompt_known then
+        pinned = false
+    elseif pinned == nil then
         pinned = start ~= nil
             and finish ~= nil
             and finish - start + 1 < M.TARGET
@@ -163,7 +210,7 @@ function M.trim(manager, opts)
     if #usable == 0 then
         return 0
     end
-    local keep = pinned and finish - start + 2 or 1
+    local keep = pinned and finish - start + 2 or pin and #pin + 1 or 1
     local cut = usable[#usable]
     for _, row in ipairs(usable) do
         if keep + n - row < M.TARGET then
@@ -203,14 +250,22 @@ function M.trim(manager, opts)
         if pinned and start > 0 then
             vim.api.nvim_buf_set_lines(bufnr, 0, start, false, {})
         end
+        if pin then
+            vim.api.nvim_buf_set_lines(bufnr, 0, 0, false, pin)
+        end
         vim.bo[bufnr].undolevels = levels
         return true
     end)
     if not edited then
         return 0
     end
+    if pin then
+        vim.api.nvim_buf_clear_namespace(bufnr, PROMPT, 0, -1)
+        vim.api.nvim_buf_set_extmark(bufnr, PROMPT, 0, 0, { id = START, right_gravity = false })
+        vim.api.nvim_buf_set_extmark(bufnr, PROMPT, #pin - 1, 0, { id = END, right_gravity = false })
+    end
     vim.b[bufnr].agency_marker = true
-    vim.b[bufnr].agency_pinned = pinned
+    vim.b[bufnr].agency_pinned = pinned or pin ~= nil
     local row = M.marker_row(bufnr)
     for _, win in ipairs(windows) do
         vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
