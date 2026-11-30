@@ -800,10 +800,10 @@ exec agy acp]],
         {
             "<leader>a=",
             function()
-                require("sodium.agency.screen").resize()
+                require("sodium.agency.screen").reset()
             end,
             mode = { "n" },
-            desc = "Rebalance agentic split to 50%",
+            desc = "Reset the agentic layout: input height and split at 50%",
         },
         {
             "<leader>ai",

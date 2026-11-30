@@ -106,6 +106,45 @@ describe("Agency screen", function()
         assert.is_true(vim.fn.line("w$", win) < count)
     end)
 
+    local function input_height()
+        return require("agentic.ui.widget_layout").calculate_height(require("agentic.config").windows.input.height)
+    end
+    local function squeeze_and_restore()
+        for _, size in ipairs({ 20, 45, 60 }) do
+            vim.o.lines = size
+            vim.api.nvim_exec_autocmds("VimResized", {})
+        end
+        f.flush()
+    end
+
+    it("restores the input and the document after the editor shrinks and grows in split", function()
+        assert.are.equal("split", screen.state())
+        squeeze_and_restore()
+        assert.are.equal("split", screen.state())
+        assert.are.equal(input_height(), vim.api.nvim_win_get_height(f.manager.widget.win_nrs.input))
+        assert.are.equal(half(), vim.api.nvim_win_get_height(editor()))
+        assert.is_true(vim.api.nvim_win_get_height(f.manager.widget.win_nrs.chat) > 1)
+    end)
+
+    it("restores the input after the editor shrinks and grows in conversation", function()
+        screen.conversation(f.manager)
+        f.flush()
+        squeeze_and_restore()
+        assert.are.equal("conversation", screen.state())
+        assert.are.equal(input_height(), vim.api.nvim_win_get_height(f.manager.widget.win_nrs.input))
+    end)
+
+    it("restores a split tab that was resized while another tab was current", function()
+        local first = vim.api.nvim_get_current_tabpage()
+        vim.cmd("tabnew")
+        squeeze_and_restore()
+        vim.api.nvim_set_current_tabpage(first)
+        f.flush()
+        assert.are.equal("split", screen.state())
+        assert.are.equal(input_height(), vim.api.nvim_win_get_height(f.manager.widget.win_nrs.input))
+        assert.are.equal(half(), vim.api.nvim_win_get_height(editor()))
+    end)
+
     it("derives conversation, split, document and none from the windows in the tab", function()
         assert.are.equal("split", screen.state())
         f.manager.widget:hide()

@@ -195,6 +195,21 @@ function M.resize()
     keep_end(resize)
 end
 
+function M.reset()
+    local state = M.state()
+    if state ~= "split" and state ~= "conversation" then
+        return
+    end
+    local manager = M.manager()
+    local input = manager and manager.widget.win_nrs.input
+    if input and vim.api.nvim_win_is_valid(input) then
+        keep_end(function()
+            vim.api.nvim_win_set_height(input, require("agentic.ui.widget_layout").calculate_height(require("agentic.config").windows.input.height))
+        end)
+    end
+    M.resize()
+end
+
 function M.fill()
     local manager = M.manager()
     local win = manager and manager.widget.win_nrs.chat
@@ -298,12 +313,26 @@ end
 
 function M.setup()
     local group = vim.api.nvim_create_augroup("AgencyScreen", { clear = true })
+    local function settle()
+        M.reset()
+        M.fill()
+        M.track()
+    end
     vim.api.nvim_create_autocmd("VimResized", {
         group = group,
         callback = function()
-            M.resize()
-            M.fill()
-            M.track()
+            for _, tab in ipairs(vim.api.nvim_list_tabpages()) do
+                if tab ~= vim.api.nvim_get_current_tabpage() then vim.t[tab].agency_stale = true end
+            end
+            settle()
+        end,
+    })
+    vim.api.nvim_create_autocmd("TabEnter", {
+        group = group,
+        callback = function()
+            if not vim.t.agency_stale then return end
+            vim.t.agency_stale = nil
+            settle()
         end,
     })
     vim.api.nvim_create_autocmd({ "WinScrolled", "WinResized" }, {
