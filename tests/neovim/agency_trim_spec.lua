@@ -400,6 +400,55 @@ describe("Agency chat trimming", function()
         assert.is_true(#after < Trim.TARGET)
     end)
 
+    it("pins nothing when an idle state arrives before a reattach reports truncated history", function()
+        local control = require("fixtures.agency_control")
+        local start = #f.frames
+        local manager = require("sodium.agency").open(control.agent(control.target_b))
+        f.flush()
+        local frame
+        for i = start + 1, #f.frames do
+            if f.frames[i].method == "session/load" then
+                frame = f.frames[i]
+            end
+        end
+        local id = frame.params.sessionId
+        for i = 1, 8 do
+            deliver(chunk("question " .. i, "user_message_chunk"), true, id)
+            deliver(chunk(answer(i, 2)), true, id)
+        end
+        f.flush()
+        local buf = manager.message_writer.bufnr
+        assert.is_true(#lines(buf) > Trim.LIMIT)
+        f.client:_handle_message({
+            method = "agency/session_state",
+            params = { sessionId = id, binding = control.target_b, turnId = "t8", state = "idle" },
+        })
+        f.flush()
+        assert.is_nil(Trim.marker_row(buf))
+        assert.is_nil(vim.b[buf].agency_pinned)
+        f.client:_handle_message({
+            id = frame.id,
+            result = {
+                sessionId = id,
+                _meta = {
+                    agency = {
+                        version = 1,
+                        binding = control.target_b,
+                        backendId = "codex-acp",
+                        historyTruncated = true,
+                        configuration = { configOptions = {}, availableCommands = {} },
+                    },
+                },
+            },
+        })
+        f.flush()
+        local after = lines(buf)
+        assert.are.equal(0, Trim.marker_row(buf))
+        assert.is_false(vim.b[buf].agency_pinned)
+        assert.are.equal(MARKER, after[1])
+        assert.is_nil(find(after, "question 1"))
+    end)
+
     it("moves only cursors in the removed range to the marker", function()
         turns(1, 8, 2)
         local chat = f.manager.widget.win_nrs.chat
