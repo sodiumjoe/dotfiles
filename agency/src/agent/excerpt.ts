@@ -209,6 +209,37 @@ export async function sessionSummary(ref: SessionRef, homes: SessionHomes, codex
   } catch (error) { if (missing(error)) return { title: null, modifiedAt: null }; throw error }
 }
 
+function firstText(content: unknown, type: string): string {
+  if (typeof content === "string") return content
+  if (!Array.isArray(content)) return ""
+  const block = content.find(value => (value as Json | null)?.type === type) as Json | undefined
+  return typeof block?.text === "string" ? block.text : ""
+}
+
+function promptOf(raw: string): string {
+  const name = /<command-name>\s*(\/[^<\s]+)\s*<\/command-name>/.exec(raw)
+  if (!name) return cleanTranscriptText(raw)
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(raw)?.[1]?.trim()
+  return args ? name[1] + " " + args : name[1]!
+}
+
+export async function sessionFirstPrompt(ref: SessionRef, homes: SessionHomes, codexFiles?: Map<string, string>): Promise<string | null> {
+  const path = await sessionFile(ref, homes, codexFiles)
+  if (!path) return null
+  try {
+    const codex = ref.backendId === "codex-acp"
+    for (const line of await readHead(path, HEAD_BYTES)) {
+      const record = parse(line), message = record?.message as Json | undefined, payload = record?.payload as Json | undefined
+      let raw = ""
+      if (codex) { if (record?.type === "response_item" && payload?.type === "message" && payload.role === "user") raw = firstText(payload.content, "input_text") }
+      else if (record?.type === "user" && message?.role === "user" && record.isMeta !== true && record.isCompactSummary !== true && record.isVisibleInTranscriptOnly !== true) raw = firstText(message.content, "text")
+      const prompt = promptOf(raw)
+      if (prompt) return prompt
+    }
+    return null
+  } catch (error) { if (missing(error)) return null; throw error }
+}
+
 type HistoryInput = { record: AgentRecordV3; codexHome: string; claudeHome: string }
 
 function historySession(record: AgentRecordV3): string | null {

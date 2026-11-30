@@ -182,6 +182,15 @@ test("the editor reads a transcript over its connection", async t => {
   await assert.rejects(c.request("agency/transcript", { agentId: "00000000-0000-4000-8000-000000000999" }), (error: { data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "NOT_FOUND")
   await f.verifyZeroSurvivors()
 })
+test("the editor reads the first prompt over its connection", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  const { agentId } = await f.start()
+  await f.prompt(agentId, "hello")
+  assert.deepEqual(await c.request("agency/first-prompt", { agentId }), { state: "first-prompt", agentId, text: "hello" })
+  await assert.rejects(c.request("agency/first-prompt", { agentId: "00000000-0000-4000-8000-000000000999" }), (error: { data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "NOT_FOUND")
+  await f.verifyZeroSurvivors()
+})
 
 test("the editor reads an excerpt over its connection", async t => {
   const f = await liveHandlerFixture(t), c = await f.connect()

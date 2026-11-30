@@ -26,7 +26,7 @@ import { RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import { parseHandoffAgent, readHandoff, removeHandoff, staleness, writeHandoff, type HandoffAgent } from "./handoff.js"
 import { launchAgent, type LaunchHooks, type LaunchRequest } from "./launch.js"
 import { createModelCache, type ModelListing, type ModelSource } from "./models.js"
-import { createRoster, currentSettings, liveRow, liveRows, type RosterRow, type Transcript } from "./roster.js"
+import { createRoster, currentSettings, liveRow, liveRows, type RosterRow, type FirstPrompt, type Transcript } from "./roster.js"
 import { createLiveTable, type LiveAgent } from "./state.js"
 import { stopAgent } from "./stop.js"
 
@@ -54,6 +54,7 @@ export type LiveCore = {
   changed(after: string | null, waitMs: number): Promise<string>
   excerpt(agentId: string, turns: number): Promise<ConversationExcerpt>
   transcript(agentId: string): Promise<Transcript>
+  firstPrompt(agentId: string): Promise<FirstPrompt>
   models(): Promise<{ state: "models"; defaultBackendId: ProviderId; backends: ModelListing[] }>
   backendChoices(): Promise<JsonObject>
   acpCapabilities(): Promise<JsonObject>
@@ -358,6 +359,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     },
     async excerpt(agentId, turns) { const excerpt = await roster.excerpt(table, id(agentId), turns); if (!excerpt) throw missing(agentId); return excerpt },
     async transcript(agentId) { const transcript = await roster.transcript(id(agentId)); if (!transcript) throw missing(agentId); return transcript },
+    async firstPrompt(agentId) { const reply = await roster.firstPrompt(id(agentId)); if (!reply) throw missing(agentId); return reply },
     async models() {
       const { config, backends } = await enabled()
       return { state: "models", defaultBackendId: config.defaultBackendId, backends: await Promise.all(backends.map(({ backend }) => models.list(backend.id))) }

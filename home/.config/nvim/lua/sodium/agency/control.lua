@@ -73,6 +73,11 @@ function M.transcript(result)
     for _, turn in ipairs(result.turns) do assert((turn.role == "user" or turn.role == "agent") and type(turn.text) == "string") end
 end
 
+function M.first_prompt(result)
+    assert(result.state == "first-prompt" and type(result.agentId) == "string")
+    assert(result.text == nil or result.text == vim.NIL or type(result.text) == "string")
+end
+
 local function validate(value, argv)
     assert(type(value) == "table" and value.protocol == "agency-control/2" and valid_id(value.requestId))
     assert(value.handlerGeneration == vim.NIL or valid_id(value.handlerGeneration))
