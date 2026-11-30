@@ -223,7 +223,7 @@ local function adopt(manager, info, response)
     capture_submissions(manager)
     configure(manager, type(info.configuration) == "table" and info.configuration or response)
     manager._agency_history_truncated = info.historyTruncated == true or nil
-    manager._agency_adopted = true
+    manager._agency_adopting = nil
     require("sodium.agency.trim").trim(manager)
 end
 
@@ -272,6 +272,7 @@ local function start(handlers, flag, cwd, send, callback, backend)
     if manager then
         handlers._agency_manager, manager[flag], manager._agency_request_cwd = manager, pending, cwd
         separate_messages(manager)
+        manager._agency_adopting = true
         require("sodium.agency.trim").attach(manager)
         if type(backend) == "string" then
             manager.session_state._provider_name = backend

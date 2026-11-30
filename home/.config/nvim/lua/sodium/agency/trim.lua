@@ -31,7 +31,12 @@ local function schedule(manager, writer)
         if manager._destroyed or manager.message_writer ~= writer or not vim.api.nvim_buf_is_valid(writer.bufnr) then
             return
         end
-        pcall(require("sodium.agency.trim").trim, manager)
+        local ok, err = pcall(require("sodium.agency.trim").trim, manager)
+        if not ok then
+            vim.schedule(function()
+                error(err)
+            end)
+        end
     end, M.DELAY)
 end
 
@@ -116,7 +121,7 @@ function M.trim(manager, opts)
     local idle = opts and opts.idle
     local writer = manager.message_writer
     local bufnr = writer and writer.bufnr
-    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or not manager._agency_adopted then
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or manager._agency_adopting then
         return 0
     end
     local n = vim.api.nvim_buf_line_count(bufnr)
