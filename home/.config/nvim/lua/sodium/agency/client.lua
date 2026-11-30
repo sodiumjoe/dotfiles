@@ -222,6 +222,9 @@ local function adopt(manager, info, response)
     manager.history_to_send = nil
     capture_submissions(manager)
     configure(manager, type(info.configuration) == "table" and info.configuration or response)
+    manager._agency_history_truncated = info.historyTruncated == true or nil
+    manager._agency_adopted = true
+    require("sodium.agency.trim").trim(manager)
 end
 
 local function apply_attachment(manager, info, response)
@@ -434,7 +437,7 @@ local function session_state(manager, params)
         Stream.flush(manager)
         manager.message_writer:finish_thinking()
         if not manager._destroyed then
-            require("sodium.agency.trim").trim(manager)
+            require("sodium.agency.trim").trim(manager, { idle = true })
         end
     end
     if params.state == "unavailable" then

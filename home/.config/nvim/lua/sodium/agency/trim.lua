@@ -1,121 +1,219 @@
-local M = { LIMIT = 10000, TARGET = 7500 }
+local M = { LIMIT = 10000, TARGET = 7500, DELAY = 1000 }
 local NS = vim.api.nvim_create_namespace("agency_trim_headers")
+local PROMPT = vim.api.nvim_create_namespace("agency_trim_prompt")
+local THINKING = vim.api.nvim_create_namespace("agentic_thinking")
+local START, END = 1, 2
+local MARKER = "󰁝 Earlier conversation hidden · <CR> to read the transcript"
 
-function M.hidden(bufnr)
-    return vim.b[bufnr].agency_hidden_turns or 0
+local function mark_row(bufnr, id)
+    return vim.api.nvim_buf_get_extmark_by_id(bufnr, PROMPT, id, {})[1]
+end
+
+local function finished(status)
+    return status == "completed" or status == "failed"
 end
 
 function M.marker_row(bufnr)
-    return M.hidden(bufnr) > 0 and 0 or nil
+    if not vim.b[bufnr].agency_marker then
+        return nil
+    end
+    local row = vim.b[bufnr].agency_pinned and mark_row(bufnr, END)
+    return row and row + 1 or 0
 end
 
-local function marker(count)
-    return string.format("󰁝 %d earlier turns hidden · <CR> to read them", count)
+local function schedule(manager, writer)
+    if manager._agency_trim_pending then
+        return
+    end
+    manager._agency_trim_pending = true
+    vim.defer_fn(function()
+        manager._agency_trim_pending = nil
+        if manager._destroyed or manager.message_writer ~= writer or not vim.api.nvim_buf_is_valid(writer.bufnr) then
+            return
+        end
+        pcall(require("sodium.agency.trim").trim, manager)
+    end, M.DELAY)
+end
+
+local function watch_tool(manager, writer, name)
+    if rawget(writer, name) then
+        return
+    end
+    local native = writer[name]
+    writer[name] = function(self, block)
+        local result = native(self, block)
+        local stored = self.tool_call_blocks[block.tool_call_id]
+        if stored and finished(stored.status) then
+            schedule(manager, self)
+        end
+        return result
+    end
 end
 
 function M.attach(manager)
     local writer = manager.message_writer
-    if manager._agency_trimmed == writer then
-        return
-    end
-    manager._agency_trimmed = writer
-    local native = writer._maybe_write_sender_header
-    writer._maybe_write_sender_header = function(self, kind)
-        local written = native(self, kind)
-        if written and self._last_sender == "user" and vim.api.nvim_buf_is_valid(self.bufnr) then
-            vim.api.nvim_buf_set_extmark(
-                self.bufnr,
-                NS,
-                vim.api.nvim_buf_line_count(self.bufnr) - 2,
-                0,
-                { right_gravity = false }
-            )
+    if not rawget(writer, "_maybe_write_sender_header") then
+        local native = writer._maybe_write_sender_header
+        writer._maybe_write_sender_header = function(self, kind)
+            local written = native(self, kind)
+            local bufnr = self.bufnr
+            if not written or not vim.api.nvim_buf_is_valid(bufnr) then
+                return written
+            end
+            local n = vim.api.nvim_buf_line_count(bufnr)
+            if self._last_sender == "user" then
+                vim.api.nvim_buf_set_extmark(bufnr, NS, n - 2, 0, { right_gravity = false })
+            end
+            local start = mark_row(bufnr, START)
+            if start and not mark_row(bufnr, END) and n - 4 > start then
+                vim.api.nvim_buf_set_extmark(bufnr, PROMPT, n - 4, 0, { id = END, right_gravity = false })
+            elseif
+                self._last_sender == "user"
+                and not vim.b[bufnr].agency_prompt_seen
+                and not vim.b[bufnr].agency_marker
+            then
+                vim.api.nvim_buf_set_extmark(bufnr, PROMPT, n - 2, 0, { id = START, right_gravity = false })
+                vim.b[bufnr].agency_prompt_seen = true
+            end
+            return written
         end
-        return written
     end
+    watch_tool(manager, writer, "write_tool_call_block")
+    watch_tool(manager, writer, "update_tool_call_block")
 end
 
-local function drop_state(writer, cut)
+local function drop_state(writer, from, to)
     for id in pairs(writer.tool_call_blocks) do
         local row = writer:_get_block_start_row(id)
-        if row and row < cut then
+        if row and row >= from and row < to then
             writer.tool_call_blocks[id] = nil
         end
     end
-    vim.api.nvim_buf_clear_namespace(writer.bufnr, -1, 0, cut)
+    vim.api.nvim_buf_clear_namespace(writer.bufnr, -1, from, to)
 end
 
-function M.trim(manager)
+local function bound(writer, bufnr)
+    local run, limit = -1, math.huge
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, NS, 0, -1, {})) do
+        run = math.max(run, mark[2])
+    end
+    for id, block in pairs(writer.tool_call_blocks) do
+        local row = not finished(block.status) and writer:_get_block_start_row(id)
+        if row and row > run then
+            limit = math.min(limit, row)
+        end
+    end
+    if writer._thinking_extmark_id then
+        local row = vim.api.nvim_buf_get_extmark_by_id(bufnr, THINKING, writer._thinking_extmark_id, {})[1]
+        if row then
+            limit = math.min(limit, row)
+        end
+    end
+    return limit
+end
+
+function M.trim(manager, opts)
+    local idle = opts and opts.idle
     local writer = manager.message_writer
     local bufnr = writer and writer.bufnr
-    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+    if not bufnr or not vim.api.nvim_buf_is_valid(bufnr) or not idle and not manager._agency_adopted then
         return 0
     end
     local n = vim.api.nvim_buf_line_count(bufnr)
     if n <= M.LIMIT then
         return 0
     end
-    local headers = {}
-    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, NS, 0, -1, {})) do
-        if mark[2] > 0 then
-            headers[#headers + 1] = mark[2]
+    local start, finish = mark_row(bufnr, START), mark_row(bufnr, END)
+    local pinned = vim.b[bufnr].agency_pinned
+    if pinned == nil then
+        pinned = start ~= nil
+            and finish ~= nil
+            and finish - start + 1 < M.TARGET
+            and not manager._agency_history_truncated
+    end
+    pinned = pinned and start ~= nil and finish ~= nil
+    local floor = pinned and finish or 0
+    local seen, points = {}, {}
+    local function add(row)
+        if row and row > floor and not seen[row] then
+            seen[row], points[#points + 1] = true, row
         end
     end
-    if #headers == 0 or n - headers[#headers] > M.LIMIT then
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, NS, 0, -1, {})) do
+        add(mark[2])
+    end
+    for id, block in pairs(writer.tool_call_blocks) do
+        if finished(block.status) then
+            add(writer:_get_block_start_row(id))
+        end
+    end
+    table.sort(points)
+    local limit = idle and math.huge or bound(writer, bufnr)
+    local usable = {}
+    for _, row in ipairs(points) do
+        if row > 1 and row < limit and vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1] == "" then
+            usable[#usable + 1] = row
+        end
+    end
+    if #usable == 0 then
         return 0
     end
-    local cut = headers[#headers]
-    for _, row in ipairs(headers) do
-        if 1 + n - row < M.TARGET then
+    local keep = pinned and finish - start + 2 or 1
+    local cut = usable[#usable]
+    for _, row in ipairs(usable) do
+        if keep + n - row < M.TARGET then
             cut = row
             break
         end
     end
-    local removed = 0
-    for _, row in ipairs(headers) do
-        if row < cut then
-            removed = removed + 1
-        end
-    end
-    if removed == 0 then
+    if points[1] >= cut then
         return 0
     end
+    local top = pinned and finish + 1 or 0
     local last = manager._agency_last_message
     local current = last and last.tick == vim.api.nvim_buf_get_changedtick(bufnr)
     local windows = {}
     for _, win in ipairs(vim.fn.win_findbuf(bufnr)) do
-        if vim.api.nvim_win_get_cursor(win)[1] <= cut then
+        local row = vim.api.nvim_win_get_cursor(win)[1] - 1
+        if row >= top and row < cut then
             windows[#windows + 1] = win
         end
     end
-    drop_state(writer, cut)
-    local hidden = M.hidden(bufnr) + removed
+    drop_state(writer, top, cut)
+    if pinned and start > 0 then
+        drop_state(writer, 0, start)
+    end
     local edited = require("agentic.utils.buf_helpers").with_modifiable(bufnr, function()
         local levels = vim.bo[bufnr].undolevels
         vim.bo[bufnr].undolevels = -1
-        vim.api.nvim_buf_set_lines(bufnr, 0, cut - 1, false, {})
+        vim.api.nvim_buf_set_lines(bufnr, top, cut - 1, false, {})
         vim.api.nvim_buf_set_text(
             bufnr,
+            top,
             0,
-            0,
-            0,
-            #vim.api.nvim_buf_get_lines(bufnr, 0, 1, false)[1],
-            { marker(hidden) }
+            top,
+            #vim.api.nvim_buf_get_lines(bufnr, top, top + 1, false)[1],
+            { MARKER }
         )
+        if pinned and start > 0 then
+            vim.api.nvim_buf_set_lines(bufnr, 0, start, false, {})
+        end
         vim.bo[bufnr].undolevels = levels
         return true
     end)
     if not edited then
         return 0
     end
-    vim.b[bufnr].agency_hidden_turns = hidden
+    vim.b[bufnr].agency_marker = true
+    vim.b[bufnr].agency_pinned = pinned
+    local row = M.marker_row(bufnr)
     for _, win in ipairs(windows) do
-        vim.api.nvim_win_set_cursor(win, { 1, 0 })
+        vim.api.nvim_win_set_cursor(win, { row + 1, 0 })
     end
     if current then
         last.tick = vim.api.nvim_buf_get_changedtick(bufnr)
     end
-    return removed
+    return n - vim.api.nvim_buf_line_count(bufnr)
 end
 
 return M

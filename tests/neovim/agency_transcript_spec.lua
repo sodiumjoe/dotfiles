@@ -65,11 +65,12 @@ describe("Agency transcript", function()
             f.flush()
         end
         f.state("t8", "idle")
-        assert.are.equal(0, Trim.marker_row(writer.bufnr))
+        local row = Trim.marker_row(writer.bufnr)
+        assert.is_true(row > 0)
         local chat = f.manager.widget.win_nrs.chat
         vim.api.nvim_set_current_win(chat)
-        vim.api.nvim_win_set_cursor(chat, { 1, 0 })
-        return chat
+        vim.api.nvim_win_set_cursor(chat, { row + 1, 0 })
+        return chat, row
     end
     local function shown()
         local buf = vim.api.nvim_win_get_buf(require("sodium.agency.screen").document_window())
@@ -168,10 +169,12 @@ describe("Agency transcript", function()
         assert.are.same(rendered, vim.api.nvim_buf_get_lines(buf, 0, -1, false))
     end)
 
-    it("does not open the transcript from <CR> below the marker", function()
-        local chat = trimmed_chat()
-        vim.api.nvim_win_set_cursor(chat, { 3, 0 })
-        vim.fn.maparg("<CR>", "n", false, true).callback()
+    it("does not open the transcript from <CR> above or below the marker", function()
+        local chat, row = trimmed_chat()
+        for _, line in ipairs({ 1, row, row + 2 }) do
+            vim.api.nvim_win_set_cursor(chat, { line, 0 })
+            vim.fn.maparg("<CR>", "n", false, true).callback()
+        end
         f.flush()
         vim.wait(50)
         assert.is_false(pcall(f.request, "agency/transcript"))
