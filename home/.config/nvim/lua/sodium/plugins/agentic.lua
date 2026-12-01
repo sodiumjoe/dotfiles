@@ -486,17 +486,8 @@ local function pick_pr_for_review()
                         return
                     end
                     picker:close()
-                    local Registry = require("agentic.session_registry")
-                    local session = Registry.resolve_or_create()
-                    if not session then
-                        return
-                    end
-                    Registry.show_session(session.session_key)
-                    session:on_session_ready(function()
-                        require("sodium.review_ui").send_agent_command(
-                            "/neovim-review " .. tostring(item.number),
-                            session.session_key
-                        )
+                    vim.schedule(function()
+                        require("sodium.review_ui").start_review(item.number)
                     end)
                 end,
                 actions = {

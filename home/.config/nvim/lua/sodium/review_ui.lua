@@ -21,6 +21,24 @@ function M.send_agent_command(command, session)
     return result
 end
 
+function M.start_review(number)
+    local command = "/neovim-review " .. tostring(number)
+    local Registry = require("agentic.session_registry")
+    local current = Registry.current()
+    if require("sodium.agency.rebind").agency(current) then
+        Registry.show_session(current.session_key)
+        current:on_session_ready(function() M.send_agent_command(command, current.session_key) end)
+        return
+    end
+    require("sodium.agency").new(function(err, manager)
+        if err then
+            require("sodium.agency").setup().notify(err.message or err.code)
+            return
+        end
+        M.send_agent_command(command, manager.session_key)
+    end)
+end
+
 function M.open_file_picker()
     local review = require("sodium.review")
     local utils = require("sodium.utils")
