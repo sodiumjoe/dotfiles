@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createPool, POOL_NAME, poolName, poolOrigin } from "../src/delegation/pool.js"
+import { createPool, POOL_NAME, poolName, poolOrigin, UnreadyBox } from "../src/delegation/pool.js"
 import { POOL_NAME as REEXPORTED } from "../src/delegation/coordinator.js"
 
 const HOST_ID = "a".repeat(64)
@@ -93,6 +93,7 @@ test("fails with pay's message", { timeout: 5000 }, async () => {
     assert.ok(!error.message.includes("\u001b"))
     assert.ok(error.message.length <= 2000)
     assert.ok(error.message.endsWith("real reason here"))
+    assert.ok(!(error instanceof UnreadyBox))
     return true
   })
   assert.equal(h.enrolled.length, 0)
@@ -102,10 +103,10 @@ test("fails with pay's message", { timeout: 5000 }, async () => {
 test("gives up after 10 minutes", { timeout: 5000 }, async () => {
   const name = "climate-agency-ab12"
   const never = harness({ listing: () => [{ name, host: null }] })
-  await assert.rejects(never.pool.create(name), /never listed|not listed|host/i)
+  await assert.rejects(never.pool.create(name), (error: Error) => error instanceof UnreadyBox && /not listed with a host/.test(error.message))
   assert.ok(never.clock() >= 600000 && never.clock() <= 610000)
   const notReady = harness({ listing: () => [{ name, host: "box.host" }], ssh: async () => { throw new Error("Permission denied") } })
-  await assert.rejects(notReady.pool.create(name), /Permission denied/)
+  await assert.rejects(notReady.pool.create(name), (error: Error) => error instanceof UnreadyBox && /Permission denied/.test(error.message))
   assert.ok(notReady.clock() >= 600000 && notReady.clock() <= 610000)
   assert.equal(notReady.enrolled.length, 0)
   assert.equal(notReady.refreshes(), 0)

@@ -7,7 +7,7 @@ import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protoc
 import type { ChildView } from "./box.js"
 import type { ParentLink } from "./outbox.js"
 import { longText, validated } from "./requests.js"
-import { POOL_NAME, poolName, poolOrigin, type Pool, type PoolBox } from "./pool.js"
+import { POOL_NAME, poolName, poolOrigin, UnreadyBox, type Pool, type PoolBox } from "./pool.js"
 
 export { POOL_NAME } from "./pool.js"
 const IDLE_MS = 3600000, FAILURE_MS = 3600000, FAILURE_MISSES = 3, DELETE_AFTER_MS = 86400000, READY_MS = 600000, RECOVER_MS = 3600000, NO_BOX = "no free pool box"
@@ -70,8 +70,8 @@ export async function acceptUpward(payload: unknown, sourceHostId: string, coord
   } catch (error) { return liveErrorReply({ requestId }, error) }
 }
 
-export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; enrolled?(): Promise<string[]>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
-  const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS
+export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+  const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS, readyMs = input.readyMs ?? READY_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
   const queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
   const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
@@ -98,7 +98,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
   const wake = (): void => { for (const [hostId, done] of [...waiting]) if (host(hostId)?.state === "online") done() }
   const appear = (hostId: string): Promise<boolean> => new Promise(resolve => {
     if (host(hostId)?.state === "online") { resolve(true); return }
-    const timer = setTimeout(() => { waiting.delete(hostId); resolve(false) }, READY_MS)
+    const timer = setTimeout(() => { waiting.delete(hostId); resolve(false) }, readyMs)
     timer.unref()
     waiting.set(hostId, () => { clearTimeout(timer); waiting.delete(hostId); resolve(true) })
   })
@@ -162,7 +162,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           for (const childId of listed.get(hostId) ?? []) if (!ids.has(childId)) parents.delete(childId)
           listed.set(hostId, ids)
           const checked = reply.children.map(childView), views = checked.filter((view): view is ChildView => view !== null && pinned(view))
-          if (checked.includes(null) || (reply.unreadable !== undefined && reply.unreadable !== 0)) unreadable.add(hostId); else unreadable.delete(hostId)
+          if (checked.includes(null) || (reply.unreadable !== undefined && reply.unreadable !== 0)) { if (!unreadable.has(hostId)) input.log?.({ type: "pool_box_unreadable", hostId, name: boxName(hostId) }); unreadable.add(hostId) } else unreadable.delete(hostId)
           stale.delete(hostId)
           cache.set(hostId, views)
           fresh.set(hostId, at)
@@ -189,20 +189,28 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     return box
   }
   const fail = (childId: string, parent: ParentLink, box: string | null, text: string): Failure => { const failure = { childId, parent, box, submissionId: randomUUID(), text, at: now(), misses: 0 }; failures.push(failure); return failure }
+  const abandon = async (pool: Pool, name: string, reason: string): Promise<string> => {
+    input.log?.({ type: "pool_box_abandoned", name, reason })
+    try { await pool.remove(name) } catch (error) {
+      input.log?.({ type: "pool_delete_failed", name, message: message(error) })
+      return "; " + name + " was created but never became ready, and deleting it failed (" + message(error) + "); it is still in your pay account"
+    }
+    return "; " + name + " was created but never became ready and was moved to the recycle bin (pay remote recover " + name + " restores it)"
+  }
   async function create(pool: Pool, job: Pending, origin: string, give: (box: string | null, text: string, soon?: boolean) => void): Promise<RemoteHost | null> {
     const taken = new Set([...input.hosts().map(value => value.name).filter((value): value is string => value !== null), ...named.values(), ...creating])
     const name = poolName(poolOrigin(origin), () => randomBytes(2).toString("hex"), taken)
     job.state = "creating"; job.box = name
     creating.add(name)
     let made: PoolBox
-    try { made = await pool.create(name) } catch (error) { give(name, "could not create " + name + ": " + message(error), true); return null } finally { creating.delete(name) }
+    try { made = await pool.create(name) } catch (error) { give(name, "could not create " + name + ": " + message(error) + (error instanceof UnreadyBox ? await abandon(pool, name, message(error)) : ""), true); return null } finally { creating.delete(name) }
     named.set(made.hostId, name)
     if (job.cancelled) return null
     reserved.add(made.hostId); job.hostId = made.hostId
     const up = await appear(made.hostId), box = host(made.hostId)
     if (!job.cancelled && up && box) return box
     reserved.delete(made.hostId)
-    if (!job.cancelled) give(name, name + " did not come online within 10 minutes", true)
+    if (!job.cancelled) give(name, name + " did not come online within " + (readyMs % 60000 ? readyMs / 1000 + " seconds" : readyMs / 60000 + " minutes"), true)
     return null
   }
   async function launch(childId: string, request: Extract<DelegateRequest, { op: "start" }>, job: Pending): Promise<void> {
@@ -216,7 +224,8 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     for (;;) {
       job.state = "choosing"; job.box = null; job.hostId = null
       const chosen = await choose(origin, tried)
-      const box = chosen === NO_BOX && input.pool && !job.cancelled ? await create(input.pool, job, origin, give) : chosen
+      const maker = chosen === NO_BOX && !job.cancelled ? input.pool : undefined
+      const box = maker ? await create(maker, job, origin, give) : chosen
       if (box === null) return
       if (typeof box === "string") return give(null, box)
       if (job.cancelled) { reserved.delete(box.hostId); return }
@@ -225,6 +234,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       job.state = "starting"; job.box = name; job.hostId = box.hostId
       try {
         await input.request(box.hostId, { op: "child-start", childId, parent: request.parent, depth: request.depth, task: request.task, ref: request.ref, remote: request.remote, path: request.path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}) })
+        idleSince.set(box.hostId, now())
         const views = cache.get(box.hostId) ?? []
         if (!views.some(view => view.childId === childId)) cache.set(box.hostId, [...views, { version: 1, childId, parent: request.parent, depth: request.depth, ref: request.ref, createdAt: new Date(now()).toISOString(), open: null, stopped: false, dropped: 0, entries: [], live: null, title: null, moved: false }])
         pending.delete(childId)
@@ -232,7 +242,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
         if (job.cancelled && view) { view.stopped = true; void input.request(box.hostId, { op: "child-stop", childId }).catch(() => { view.stopped = false }) }
         return
       } catch (error) {
-        if (error instanceof RequestError && error.code === "BUSY") { cache.delete(box.hostId); continue }
+        if (!maker && error instanceof RequestError && error.code === "BUSY") { stale.add(box.hostId); continue }
         return give(name, "could not start the child on " + name + ": " + message(error))
       } finally { reserved.delete(box.hostId) }
     }

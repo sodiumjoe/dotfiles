@@ -7,6 +7,7 @@ export type Pool = {
   unfinished(enrolled: Set<string>): Promise<Array<{ name: string } & PoolBox>>
 }
 
+export class UnreadyBox extends Error {}
 export const POOL_NAME = /^(.+)-agency-[0-9a-f]{4}$/
 const FAILURE_LIMIT = 2000, CREATE_TIMEOUT_MS = 30 * 60 * 1000, READY_TIMEOUT_MS = 10 * 60 * 1000, POLL_MS = 10000, LISTING_TIMEOUT_MS = 20000, MAP_TIMEOUT_MS = 5 * 60 * 1000, DELETE_TIMEOUT_MS = 5 * 60 * 1000
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
@@ -82,7 +83,7 @@ export function createPool(input: {
           }
           last = `${name} was not listed with a host`
         } catch (error) { last = failureText(error) }
-        if (now() - started >= READY_TIMEOUT_MS) throw new Error(`${name} was not ready after 10 minutes: ${last}`.slice(-FAILURE_LIMIT))
+        if (now() - started >= READY_TIMEOUT_MS) throw new UnreadyBox(`${name} was not ready after 10 minutes: ${last}`.slice(-FAILURE_LIMIT))
         await sleep(POLL_MS)
       }
     },

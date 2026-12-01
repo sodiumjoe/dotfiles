@@ -222,7 +222,7 @@ test("a path that leaves the checkout through a symlink is refused after the che
   assert.match(git(repo.work, "stash", "list"), /agency child/)
 })
 
-test("a follow-up is refused while another submission to the same child is still being accepted", async () => {
+test("a follow-up is refused while another submission to the same child is still being accepted", { timeout: 5000 }, async () => {
   const childId = randomUUID(), agent = { agentId: childId, phase: "ready", tuple: { providerGeneration: "g" }, running: new Set<string>(), conversation: { observe: () => ({ close() {} }) } }
   let release!: () => void, submitted = 0
   const gate = new Promise<void>(resolve => { release = resolve })
@@ -237,4 +237,19 @@ test("a follow-up is refused while another submission to the same child is still
   assert.equal(submitted, 1)
   assert.deepEqual(await instance.ask(childId, "three"), { state: "accepted" })
   assert.equal(submitted, 2)
+})
+
+test("a start is refused with BUSY while the outbox has an unreadable file", { timeout: 5000 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "agency-box-")), outbox = createOutboxStore(root)
+  t.after(() => rm(root, { recursive: true, force: true }))
+  await mkdir(join(root, "children"), { recursive: true })
+  await writeFile(join(root, "children", randomUUID() + ".json"), "{")
+  let launched = 0
+  const core = { liveAgents: () => [], liveRows: () => [], launch: async () => { launched++; throw new Error("unexpected launch") } }
+  const instance = createBox({ core: core as never, outbox, environment: () => ({}) as never, changed: () => undefined })
+  const childId = randomUUID()
+  await assert.rejects(instance.start({ childId, parent: { hostId: "laptop", agentId: randomUUID() }, depth: 0, task: "do the work", ref: "master", remote: "example.com/mint", path: "." }), (error: unknown) => error instanceof RequestError && error.code === "BUSY")
+  assert.equal(await outbox.read(childId), null)
+  assert.equal(launched, 0)
+  assert.equal((await outbox.list()).unreadable, 1)
 })
