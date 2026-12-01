@@ -41,7 +41,7 @@ function listed(stdout: string): Array<{ name: string; host: string }> {
   for (const entry of value) {
     if (typeof entry !== "object" || entry === null) continue
     const { name, host } = entry as Record<string, unknown>
-    if (typeof name === "string" && typeof host === "string" && host) found.push({ name, host })
+    if (typeof name === "string") found.push({ name, host: typeof host === "string" ? host : "" })
   }
   return found
 }
@@ -68,6 +68,7 @@ export function createPool(input: {
   }
   return {
     async create(name) {
+      if ((await listing()).some(entry => entry.name === name)) throw new Error(`A box named ${name} already exists in the pay account`)
       await run(["remote", "new", name, "--repo", "mint:master", "--workspace", "pay-server", "--skip-confirm", "--no-open-code", "--notify-on-ready"], CREATE_TIMEOUT_MS)
       let last = `${name} was not listed with a host`
       try { await run(["box", "map-ssh"], MAP_TIMEOUT_MS) } catch (error) { last = failureText(error) }
@@ -91,7 +92,7 @@ export function createPool(input: {
     async unfinished(enrolled) {
       const recovered: Array<{ name: string } & PoolBox> = []
       for (const entry of await listing()) {
-        if (!POOL_NAME.test(entry.name) || enrolled.has(entry.host)) continue
+        if (!entry.host || !POOL_NAME.test(entry.name) || enrolled.has(entry.host)) continue
         try {
           const box = await ready(entry.host)
           await input.enroll(box)
