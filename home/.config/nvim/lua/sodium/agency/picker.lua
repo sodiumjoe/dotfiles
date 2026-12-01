@@ -26,8 +26,7 @@ local function row_item(row, active)
         and active.target.handlerGeneration == target.handlerGeneration
         and active.target.providerGeneration == target.providerGeneration
     local activity = display.activity or (same and (active.busy and "working" or "idle") or nil)
-    local status = ({ starting = "Starting", restoring = "Restoring", stopping = "Stopping",
-        recoverable = "Needs recovery" })[phase]
+    local status = ({ starting = "Starting", stopping = "Stopping" })[phase]
         or (activity == "working" and "Working" or activity == "idle" and "Waiting for input" or "Running")
     local location = same and (active.connected and "Open in this session" or "Editor disconnected") or "Available to open"
     local backend = List.labels[provider] or provider
@@ -109,23 +108,21 @@ local function short(hostname)
     return vim.fn.strchars(first) > 16 and vim.fn.strcharpart(first, 0, 16) .. "…" or first
 end
 
-local function owner_item(host, row, local_host, active, name)
+local function owner_item(host, row, name)
     local record, target = row.record, Control.target(row)
     if not target then
         return diagnostic_item(name, "Unavailable session", row, { host })
     end
-    local item = row_item(row, local_host and active or nil)
-    if not local_host then item.excerpt.hostId, item.remote = host.hostId, true end
+    local item = row_item(row)
+    item.excerpt.hostId, item.remote = host.hostId, true
     item.id = host.hostId .. ":" .. record.definition.agentId
     item.label = name
     item.text = "[" .. name .. "] · " .. item.search_text .. " · " .. item.status .. " · " .. host.hostname
-    if not local_host then item.preview[#item.preview + 1] = "Remote: " .. name end
+    item.preview[#item.preview + 1] = "Remote: " .. name
     vim.list_extend(item.preview, { "Host: " .. host.hostname, "Host ID: " .. host.hostId })
-    if not local_host then
-        item.owner, item.view = vim.deepcopy(row), nil
-        if row.live and record.phase == "ready" and target.handlerGeneration == host.value.handlerGeneration then
-            item.remote_ref = { hostId = host.hostId, target = target }
-        end
+    item.owner, item.view = vim.deepcopy(row), nil
+    if row.live and record.phase == "ready" and target.handlerGeneration == host.handlerGeneration then
+        item.remote_ref = { hostId = host.hostId, target = target }
     end
     return item
 end
@@ -135,7 +132,7 @@ function M.open(controller)
     local closed, local_pending, published = false, true, false
     local remote_pending = controller.read_roster and 1 or 0
     local picker, roster, unavailable, local_generation, publication
-    local local_rows, local_issues = {}, {}
+    local local_rows, local_error = {}, nil
     local function progress() List.loading(picker, base, local_pending or remote_pending > 0) end
     local function render()
         progress()
@@ -143,35 +140,29 @@ function M.open(controller)
         local items, diagnostics, active = {}, {}, controller.snapshot()
         for _, row in ipairs(local_rows) do
             local target = Control.target(row)
-            if (row.record.phase == "ready" and row.live or vim.tbl_contains({ "starting", "restoring", "stopping" }, row.record.phase))
+            if (row.record.phase == "ready" and row.live or vim.tbl_contains({ "starting", "stopping" }, row.record.phase))
                 and target and target.handlerGeneration == local_generation then
                 local item = row_item(row, active)
                 item.text = "[local] · " .. item.search_text .. " · " .. item.status
                 items[#items + 1] = item
             end
         end
-        for _, issue in ipairs(local_issues) do
-            diagnostics[#diagnostics + 1] = diagnostic_item("local", issue.message or issue.code or "Unavailable", issue)
+        if local_error then
+            diagnostics[#diagnostics + 1] = diagnostic_item("local", local_error.message or local_error.code or "Unavailable", local_error)
         end
         if remote_pending == 0 and roster then
             for _, host in ipairs(roster.hosts) do
-                local is_local = host.hostId == roster.localHostId
-                local name = is_local and "local" or host.name or short(host.hostname)
+                local name = host.name or short(host.hostname)
                 if host.state == "unavailable" then
                     local message = host.code == "OFFLINE" and host.since and "Offline since " .. os.date("%H:%M", math.floor(host.since / 1000))
                         or ({ UPDATE_REQUIRED = "Update this devbox", CONNECTING = "Connecting" })[host.code] or "Unavailable"
                     local status = ({ UPDATE_REQUIRED = "Outdated", CONNECTING = "Connecting" })[host.code] or "Offline"
                     diagnostics[#diagnostics + 1] = diagnostic_item(name, message, host, { host }, status)
                 else
-                    if not is_local or #local_rows == 0 then
-                        for _, row in ipairs(host.value.agents) do
-                            local item = owner_item(host, row, is_local, active, name)
-                            local destination = item.issue and diagnostics or items
-                            destination[#destination + 1] = item
-                        end
-                    end
-                    for _, issue in ipairs(host.value.issues) do
-                        diagnostics[#diagnostics + 1] = diagnostic_item(name, issue.message, issue, { host })
+                    for _, row in ipairs(host.agents) do
+                        local item = owner_item(host, row, name)
+                        local destination = item.issue and diagnostics or items
+                        destination[#destination + 1] = item
                     end
                 end
             end
@@ -193,8 +184,8 @@ function M.open(controller)
     local function load_local()
         controller.page({ active = true }, function(err, result)
             if closed then return end
-            if err then local_rows, local_issues = {}, { err }
-            else local_rows, local_issues, local_generation = result.agents, result.issues, result.handlerGeneration end
+            if err then local_rows, local_error = {}, err
+            else local_rows, local_error, local_generation = result.agents, nil, result.handlerGeneration end
             local_pending = false
             render()
         end)

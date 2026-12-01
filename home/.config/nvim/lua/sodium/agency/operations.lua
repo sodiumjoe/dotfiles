@@ -86,7 +86,7 @@ function M.new(deps)
                 if (not options.cwd or row.cwd == options.cwd) and (not options.active or live) then agents[#agents + 1] = Control.view(row) end
             end
             table.sort(agents, function(a, b) return a.record.definition.agentId < b.record.definition.agentId end)
-            callback(nil, { agents = agents, handlerGeneration = generation, issues = {} })
+            callback(nil, { agents = agents, handlerGeneration = generation })
         end, { timeout_ms = 10000 })
     end
     function api.page(options, callback)

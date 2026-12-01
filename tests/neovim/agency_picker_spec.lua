@@ -56,7 +56,7 @@ describe("Agency active-agent snapshot", function()
     local function local_controller(extra)
         return vim.tbl_extend("force", {
             page = function(_, callback)
-                callback(nil, { agents = { row("agent-a"), row("agent-b") }, issues = {}, handlerGeneration = "handler" })
+                callback(nil, { agents = { row("agent-a"), row("agent-b") }, handlerGeneration = "handler" })
             end,
             notify = function() end,
             attach = function() end,
@@ -134,9 +134,9 @@ describe("Agency active-agent snapshot", function()
             stop = function() stopped = stopped + 1 end,
             notify = function(message) inspected[#inspected + 1] = message end,
             read_roster = function(callback)
-                callback(nil, { state = "roster", localHostId = "local", hosts = { {
-                    hostId = "remote", hostname = "devbox", state = "ready",
-                    value = { agents = { row("agent-c") }, issues = {}, handlerGeneration = "handler" },
+                callback(nil, { state = "roster", hosts = { {
+                    hostId = "remote", hostname = "devbox", state = "online",
+                    handlerGeneration = "handler", agents = { row("agent-c") },
                 } } })
             end,
         }))
@@ -154,9 +154,9 @@ describe("Agency active-agent snapshot", function()
         remote.display.title = string.rep("Long conversation title ", 8)
         local picker = open(local_controller({
             read_roster = function(callback)
-                callback(nil, { state = "roster", localHostId = "local", hosts = { {
-                    hostId = "remote", hostname = "qa-worker.example", name = "climate", state = "available",
-                    value = { agents = { remote }, issues = {}, handlerGeneration = "handler" },
+                callback(nil, { state = "roster", hosts = { {
+                    hostId = "remote", hostname = "qa-worker.example", name = "climate", state = "online",
+                    handlerGeneration = "handler", agents = { remote },
                 } } })
             end,
         }))
@@ -190,18 +190,15 @@ describe("Agency active-agent snapshot", function()
     it("shows every unavailable host on its own row, labelled by name or short hostname", function()
         local picker = open(local_controller({
             read_roster = function(callback)
-                callback(nil, { state = "roster", localHostId = "local", hosts = {
+                callback(nil, { state = "roster", hosts = {
                     { hostId = "remote", hostname = "qa-worker.example", name = "climate", error = "BRIDGE_EOF", state = "unavailable", code = "OFFLINE", since = 1763349120000 },
                     { hostId = "unknown-a", hostname = "unmatched-a.example", state = "unavailable", code = "UPDATE_REQUIRED" },
                     { hostId = "unknown-b", hostname = "qa-mydev--0c3af4af6e78de0a3.northwest.stripe.io", state = "unavailable", code = "OFFLINE", since = 1763349120000 },
                     { hostId = "new", hostname = "new.example", name = "new", state = "unavailable", code = "CONNECTING" },
-                    { hostId = "owner", hostname = "qa-worker.example", state = "available", value = {
-                        agents = {}, issues = { { message = "Owner issue" } }, handlerGeneration = "handler",
-                    } },
                 } })
             end,
         }))
-        settle(picker, 7)
+        settle(picker, 6)
         local offline = "Offline since " .. os.date("%H:%M", 1763349120)
         local rows = {}
         for index = 1, picker:count() do
@@ -233,9 +230,9 @@ describe("Agency active-agent snapshot", function()
             remote.display = { title = string.rep("界面🙂 long title ", 12) .. "uniquetitlesuffix", activity = "working" }
             local picker = open(local_controller({
                 read_roster = function(callback)
-                    callback(nil, { state = "roster", localHostId = "local", hosts = { {
-                        hostId = "remote", hostname = "qa-worker.example", name = "stripelet-loading-migrations-production", state = "available",
-                        value = { agents = { remote }, issues = {}, handlerGeneration = "handler" },
+                    callback(nil, { state = "roster", hosts = { {
+                        hostId = "remote", hostname = "qa-worker.example", name = "stripelet-loading-migrations-production", state = "online",
+                        handlerGeneration = "handler", agents = { remote },
                     } } })
                 end,
             }))
@@ -271,7 +268,7 @@ describe("Agency active-agent snapshot", function()
             local picker = open(local_controller({
                 page = function(_, callback) local_read = callback end,
                 read_roster = function(callback)
-                    callback(nil, { state = "roster", localHostId = "local", hosts = { {
+                    callback(nil, { state = "roster", hosts = { {
                         hostId = "unknown", hostname = "needle.example", state = "unavailable", code = "BRIDGE_EOF",
                     } } })
                 end,
@@ -279,7 +276,7 @@ describe("Agency active-agent snapshot", function()
             picker.list.reverse = reverse
             local a, b, c = row("agent-a"), row("agent-b"), row("agent-c")
             a.display.title, b.display.title, c.display.title = "needle first", "another needle", "unrelated"
-            local_read(nil, { agents = { a, b, c }, issues = {}, handlerGeneration = "handler" })
+            local_read(nil, { agents = { a, b, c }, handlerGeneration = "handler" })
             settle(picker, 4)
             assert.are.equal("agent-a", picker:current().id)
             resize(picker, 80)
@@ -300,9 +297,9 @@ describe("Agency active-agent snapshot", function()
     it("labels an unnamed reachable remote with its short hostname and keeps it attachable", function()
         local picker = open(local_controller({
             read_roster = function(callback)
-                callback(nil, { state = "roster", localHostId = "local", hosts = { {
-                    hostId = "unknown", hostname = "unmatched.example", state = "available",
-                    value = { agents = { row("agent-c") }, issues = {}, handlerGeneration = "handler" },
+                callback(nil, { state = "roster", hosts = { {
+                    hostId = "unknown", hostname = "unmatched.example", state = "online",
+                    handlerGeneration = "handler", agents = { row("agent-c") },
                 } } })
             end,
         }))
@@ -322,9 +319,9 @@ describe("Agency active-agent snapshot", function()
     end)
 
     local function delayed_roster(remote)
-        return { state = "roster", localHostId = "local", hosts = {
-            { hostId = "remote", hostname = "qa-worker.example", name = "climate", state = "available",
-                value = { agents = { remote or row("agent-c") }, issues = {}, handlerGeneration = "handler" } },
+        return { state = "roster", hosts = {
+            { hostId = "remote", hostname = "qa-worker.example", name = "climate", state = "online",
+                handlerGeneration = "handler", agents = { remote or row("agent-c") } },
             { hostId = "offline", hostname = "unmatched.example", state = "unavailable", code = "BRIDGE_EOF" },
         } }
     end
@@ -339,7 +336,7 @@ describe("Agency active-agent snapshot", function()
             for _, name in ipairs(vim.split(order, ",")) do
                 arrived[name] = true
                 if name == "local" then
-                    callbacks.local_read(nil, { agents = { row("agent-a"), row("agent-b") }, issues = {}, handlerGeneration = "handler" })
+                    callbacks.local_read(nil, { agents = { row("agent-a"), row("agent-b") }, handlerGeneration = "handler" })
                 else callbacks.owners(nil, delayed_roster()) end
                 if arrived["local"] then settle(picker, arrived.owners and 4 or 2)
                 else assert.are.equal(0, picker:count()) end
@@ -380,7 +377,7 @@ describe("Agency active-agent snapshot", function()
                     stop = function(selected) stopped[#stopped + 1] = selected end,
                 }))
                 picker.list.reverse = reverse
-                local_read(nil, { agents = { a, b }, issues = {}, handlerGeneration = "handler" })
+                local_read(nil, { agents = { a, b }, handlerGeneration = "handler" })
                 settle(picker, 2)
                 picker.input:set(pattern)
                 picker:find({ refresh = false })
@@ -437,31 +434,46 @@ describe("Agency active-agent snapshot", function()
         assert.are.equal("remote:agent-c", picker:current().id)
     end)
 
-    for _, failed in ipairs({ false, true }) do
-        it("adds owner fallback after an " .. (failed and "failed" or "empty") .. " local read", function()
-            local owner_read
-            local picker = open(local_controller({
-                page = function(_, callback)
-                    if failed then callback({ code = "UNAVAILABLE", message = "Local unavailable" })
-                    else callback(nil, { agents = {}, issues = {}, handlerGeneration = "handler" }) end
-                end,
-                read_roster = function(callback) owner_read = callback end,
-            }))
-            settle(picker, failed and 1 or 0)
-            owner_read(nil, { state = "roster", localHostId = "local", hosts = { {
-                hostId = "local", hostname = "laptop", state = "available",
-                value = { agents = { row("agent-a") }, issues = {}, handlerGeneration = "handler" },
-            } } })
-            settle(picker, failed and 2 or 1)
-            assert.are.equal("local:agent-a", picker.list:get(1).id)
-        end)
-    end
+    it("shows the local error row and remote rows after a failed local read", function()
+        local owner_read
+        local picker = open(local_controller({
+            page = function(_, callback) callback({ code = "UNAVAILABLE", message = "Local unavailable" }) end,
+            read_roster = function(callback) owner_read = callback end,
+        }))
+        settle(picker, 1)
+        owner_read(nil, delayed_roster())
+        settle(picker, 3)
+        assert.are.equal("remote:agent-c", picker.list:get(1).id)
+        assert.are.equal("agent-c", picker.list:get(1).remote_ref.target.agentId)
+        assert.is_table(picker.list:get(2).issue)
+        assert.are.equal("local", picker.list:get(2).label)
+        assert.are.equal("Local unavailable", picker.list:get(2).title)
+    end)
+
+    it("shows remote agents from a roster reply passed through Roster.hosts", function()
+        local raw = { agentId = "agent-w", backendId = "codex-acp", cwd = "/work", createdAt = "2026-11-17T00:00:00.000Z", title = "worker task",
+            lastActivityAt = vim.NIL, live = { activity = "idle", handlerGeneration = "handler", providerGeneration = "provider-w", model = vim.NIL, mode = vim.NIL } }
+        local roster = require("sodium.agency.roster").hosts({ hosts = {
+            { hostId = string.rep("b", 64), hostname = "worker.example", name = "worker", state = "online", handlerGeneration = "handler", agents = { raw } },
+            { hostId = string.rep("c", 64), hostname = "gone.example", name = vim.NIL, state = "offline", since = 1763349120000, handlerGeneration = vim.NIL, agents = {}, error = "BRIDGE_EOF" },
+        } })
+        local picker = open(local_controller({ read_roster = function(callback) callback(nil, roster) end }))
+        settle(picker, 4)
+        local labels = {}
+        for index = 1, picker:count() do labels[#labels + 1] = picker.list:get(index).label end
+        assert.are.same({ "local", "local", "worker", "gone" }, labels)
+        local item = picker.list:get(3)
+        assert.are.equal(string.rep("b", 64) .. ":agent-w", item.id)
+        assert.are.same({ hostId = string.rep("b", 64), target = { agentId = "agent-w", handlerGeneration = "handler", providerGeneration = "provider-w" } }, item.remote_ref)
+        assert.is_table(picker.list:get(4).issue)
+        assert.are.equal("Offline", picker.list:get(4).status)
+    end)
 
     it("gets fresh data on reopening", function()
         local rows = { row("agent-a"), row("agent-b"), row("agent-c") }
         local controller = {
             page = function(_, callback)
-                callback(nil, { agents = rows, issues = {}, handlerGeneration = "handler" })
+                callback(nil, { agents = rows, handlerGeneration = "handler" })
             end,
         }
         local picker = open(controller)
@@ -482,7 +494,7 @@ describe("Agency active-agent snapshot", function()
         assert.is_true(vim.wait(1000, function() return picker.title == "Agency active agents (loading…)" end))
         local a, b, c = row("agent-a"), row("agent-b"), row("agent-c")
         a.record.lastActivityAt, b.record.lastActivityAt = "2026-11-12T00:00:00Z", "2026-11-13T00:00:00Z"
-        pending(nil, { agents = { a, b, c }, issues = {}, handlerGeneration = "handler" })
+        pending(nil, { agents = { a, b, c }, handlerGeneration = "handler" })
         settle(picker, 3)
         assert.are.equal("Agency active agents", picker.title)
         assert.are.same({ "agent-b", "agent-a", "agent-c" }, { picker.list:get(1).id, picker.list:get(2).id, picker.list:get(3).id })
@@ -503,7 +515,7 @@ describe("Agency active-agent snapshot", function()
         local late = open(local_controller({ page = function(_, callback) late_callback = callback end }))
         local title = late.title
         late:close()
-        late_callback(nil, { agents = { row("agent-z") }, issues = {}, handlerGeneration = "handler" })
+        late_callback(nil, { agents = { row("agent-z") }, handlerGeneration = "handler" })
         drain(late)
         assert.are.equal(title, late.title)
         assert.are.equal(0, late.list:count())
@@ -517,7 +529,7 @@ describe("Agency active-agent snapshot", function()
         }))
         settle(picker, 2)
         assert.is_true(vim.wait(1000, function() return #requests == 1 end))
-        roster(nil, { state = "roster", localHostId = "local", hosts = {} })
+        roster(nil, { state = "roster", hosts = {} })
         settle(picker, 2)
         requests[1].callback(nil, { state = "excerpt", source = "live", turns = { { role = "agent", text = "after refresh" } }, reason = vim.NIL })
         assert.is_true(vim.wait(1000, function()
