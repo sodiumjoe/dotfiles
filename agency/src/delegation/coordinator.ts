@@ -273,7 +273,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       if (stale.has(hostId) || !cache.has(hostId) || !fresh.has(hostId) || fresh.get(hostId) !== epoch.get(hostId)) { void read(hostId).catch(() => undefined); continue }
       deleting.add(hostId)
       input.log?.({ type: "pool_box_deleting", hostId, name })
-      void pool.remove(name).catch(error => { deleting.delete(hostId); input.log?.({ type: "pool_delete_failed", hostId, name, message: message(error) }) })
+      void pool.remove(name).catch(error => { deleting.delete(hostId); idleSince.set(hostId, now()); input.log?.({ type: "pool_delete_failed", hostId, name, message: message(error) }) })
     }
   }
   const locate = (parent: ParentLink, childId: string): { boxId: string; view: ChildView } => {

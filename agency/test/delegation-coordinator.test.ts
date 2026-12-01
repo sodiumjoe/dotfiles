@@ -469,6 +469,12 @@ test("deletes a pool box idle for the configured time", { timeout: 5000 }, async
   assert.deepEqual([...pool.removed].sort(), ["climate-agency-0001", "climate-agency-0002"])
   assert.deepEqual(logs.find(event => event.type === "pool_delete_failed"), { type: "pool_delete_failed", hostId: boxId(2), name: "climate-agency-0002", message: "pay remote delete exited with 1: not yours" })
   coordinator.tick()
+  clock += 999
+  coordinator.tick()
+  await pause(50)
+  assert.equal(pool.removed.length, 2)
+  clock += 1
+  coordinator.tick()
   await until(async () => pool.removed.length === 3 ? true : undefined)
   assert.equal(pool.removed[2], "climate-agency-0002")
   await until(async () => logs.filter(event => event.type === "pool_delete_failed").length === 2 ? true : undefined)
