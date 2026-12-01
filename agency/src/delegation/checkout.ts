@@ -5,7 +5,7 @@ import { join } from "node:path"
 
 export const DEFAULT_ROOTS = ["/pay/src", "/pay/src/*", "$HOME/stripe/*", "$HOME/.dotfiles"]
 
-export function gitEnvironment(): NodeJS.ProcessEnv { return { ...process.env, GIT_TERMINAL_PROMPT: "0" } }
+export function gitEnvironment(): NodeJS.ProcessEnv { return { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: "ssh -o BatchMode=yes" } }
 
 function git(cwd: string, args: string[]): Promise<string> {
   return new Promise((resolve, reject) => execFile("git", args, { cwd, env: gitEnvironment(), timeout: 300000, maxBuffer: 4 * 1024 * 1024 }, (error, stdout, stderr) => {

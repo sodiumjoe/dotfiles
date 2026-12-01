@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -11,6 +11,7 @@ import { until } from "./control-support.js"
 import { liveHandlerFixture } from "./live-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { normalizeRemote } from "../src/delegation/checkout.js"
+import { createBox } from "../src/delegation/box.js"
 import { createOutboxStore, type Outbox } from "../src/delegation/outbox.js"
 import { unwrapReply } from "../src/delegation/reply.js"
 import { RequestError } from "../src/live/errors.js"
@@ -179,4 +180,61 @@ test("a child carried across a Handler handoff is not marked stopped", { timeout
   assert.equal(child.stopped, false)
   assert.deepEqual(child.entries.map(entry => entry.state), ["answer"])
   await f.verifyZeroSurvivors()
+})
+
+test("a path outside the checkout is refused before the checkout is stashed or switched", { timeout: 90000 }, async t => {
+  const { repo, children, start } = await box(t), childId = randomUUID()
+  await writeFile(join(repo.work, "dirty.txt"), "local")
+  const head = git(repo.work, "rev-parse", "HEAD")
+  await start(childId, { path: "../outside" })
+  const child = await until(async () => { const [value] = await children(); return value?.entries.some(entry => entry.state === "failed") ? value : undefined }, 15000)
+  assert.match(child.entries[0]!.text, /invalid path: \.\.\/outside/)
+  assert.doesNotMatch(child.entries[0]!.text, /stashed/)
+  assert.equal(git(repo.work, "stash", "list"), "")
+  assert.equal(git(repo.work, "rev-parse", "HEAD"), head)
+  assert.equal(git(repo.work, "status", "--porcelain"), "?? dirty.txt")
+})
+
+test("a directory named ..config is a valid path", { timeout: 90000 }, async t => {
+  const { repo, f, children, start, answered } = await box(t), childId = randomUUID()
+  await mkdir(join(repo.work, "..config"))
+  await writeFile(join(repo.work, "..config", "x.txt"), "x")
+  git(repo.work, "add", "."); git(repo.work, "commit", "-qm", "dots"); git(repo.work, "push", "-q", "origin", "HEAD:dots")
+  git(repo.work, "reset", "-q", "--hard", repo.first)
+  await start(childId, { ref: "dots", path: "..config" })
+  await answered(1)
+  assert.equal((await f.agents()).find(value => value.agentId === childId)?.cwd, join(repo.work, "..config"))
+  assert.equal((await children())[0]!.entries.some(entry => entry.state === "failed"), false)
+  await f.verifyZeroSurvivors()
+})
+
+test("a path that leaves the checkout through a symlink is refused after the checkout, with the stash note", { timeout: 90000 }, async t => {
+  const { repo, children, start } = await box(t), childId = randomUUID()
+  await mkdir(join(repo.root, "outside"))
+  await symlink(join(repo.root, "outside"), join(repo.work, "link"))
+  git(repo.work, "add", "link"); git(repo.work, "commit", "-qm", "link"); git(repo.work, "push", "-q", "origin", "HEAD:linked")
+  git(repo.work, "reset", "-q", "--hard", repo.first)
+  await writeFile(join(repo.work, "dirty.txt"), "local")
+  await start(childId, { ref: "linked", path: "link" })
+  const child = await until(async () => { const [value] = await children(); return value?.entries.some(entry => entry.state === "failed") ? value : undefined }, 15000)
+  assert.match(child.entries[0]!.text, /invalid path: link/)
+  assert.ok(child.entries[0]!.text.includes('local changes were stashed as "agency child ' + childId + '"'))
+  assert.match(git(repo.work, "stash", "list"), /agency child/)
+})
+
+test("a follow-up is refused while another submission to the same child is still being accepted", async () => {
+  const childId = randomUUID(), agent = { agentId: childId, phase: "ready", tuple: { providerGeneration: "g" }, running: new Set<string>(), conversation: { observe: () => ({ close() {} }) } }
+  let release!: () => void, submitted = 0
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const stored = { stopped: false, open: null, entries: [] }
+  const outbox = { read: async () => { await gate; return stored }, update: async () => null, append: async () => null, list: async () => ({ outboxes: [], unreadable: 0 }), create: async () => stored, flushed: async () => undefined }
+  const core = { liveAgents: () => [agent], liveRows: () => [{ agentId: childId, live: { activity: "idle" } }], submitAcp: async () => { submitted++ } }
+  const instance = createBox({ core: core as never, outbox: outbox as never, environment: () => ({}) as never, changed: () => undefined })
+  const first = instance.ask(childId, "one"), second = instance.ask(childId, "two")
+  await assert.rejects(second, (error: unknown) => error instanceof RequestError && error.code === "BUSY")
+  release()
+  assert.deepEqual(await first, { state: "accepted" })
+  assert.equal(submitted, 1)
+  assert.deepEqual(await instance.ask(childId, "three"), { state: "accepted" })
+  assert.equal(submitted, 2)
 })

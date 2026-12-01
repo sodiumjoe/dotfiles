@@ -8,7 +8,7 @@ export type Outbox = { version: 1; childId: string; parent: ParentLink; depth: n
 export type OutboxStore = {
   create(outbox: Omit<Outbox, "version" | "createdAt" | "open" | "stopped" | "dropped" | "entries">): Promise<Outbox>
   read(childId: string): Promise<Outbox | null>
-  list(): Promise<Outbox[]>
+  list(): Promise<{ outboxes: Outbox[]; unreadable: number }>
   update(childId: string, change: (outbox: Outbox) => void): Promise<Outbox | null>
   append(childId: string, entry: Omit<OutboxEntry, "delivered" | "at">, options?: { stop?: boolean }): Promise<Outbox | null>
   flushed(): Promise<void>
@@ -60,9 +60,11 @@ export function createOutboxStore(root: string, now: () => Date = () => new Date
     async list() {
       let names: string[]
       await swept
-      try { names = await readdir(dir) } catch { return [] }
-      const values = await Promise.all(names.filter(name => name.endsWith(".json") && !name.startsWith(".")).map(name => load(name.slice(0, -5)).catch(() => null)))
-      return values.filter((value): value is Outbox => value !== null)
+      try { names = await readdir(dir) } catch { return { outboxes: [], unreadable: 0 } }
+      const values = await Promise.all(names.filter(name => name.endsWith(".json") && !name.startsWith(".")).map(async name => {
+        try { const value = JSON.parse(await readFile(join(dir, name), "utf8")) as Outbox | null; return value && typeof value === "object" && typeof value.childId === "string" && Array.isArray(value.entries) ? value : "unreadable" as const } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? null : "unreadable" as const }
+      }))
+      return { outboxes: values.filter((value): value is Outbox => value !== null && value !== "unreadable"), unreadable: values.filter(value => value === "unreadable").length }
     },
     update,
     append: (childId, entry, options) => update(childId, outbox => {

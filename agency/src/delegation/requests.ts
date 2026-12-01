@@ -36,7 +36,7 @@ async function perform(op: string, value: Record<string, unknown>, box: Box, cor
     return box.ask(request.childId, request.text)
   }
   if (op === "child-stop") return box.stop(validated(() => { shape(value, ["childId"]); return id(value.childId) }))
-  if (op === "children") { validated(() => shape(value, [])); return { state: "children", children: await box.children() } }
+  if (op === "children") { validated(() => shape(value, [])); return { state: "children", ...await box.children() } }
   if (op === "child-mark") {
     const request = validated(() => {
       shape(value, ["childId", "submissionIds"])

@@ -19,7 +19,7 @@ test("an outbox is created once, kept private, and listed", async t => {
   assert.deepEqual(await outbox.create({ childId: child, parent, depth: 1, ref: "other" }), created)
   assert.equal((await stat(join(root, "children", child + ".json"))).mode & 0o777, 0o600)
   assert.equal((await stat(join(root, "children"))).mode & 0o777, 0o700)
-  assert.deepEqual((await outbox.list()).map(value => [value.childId, value.ref, value.entries.length]), [[child, "master", 0]])
+  assert.deepEqual((await outbox.list()).outboxes.map(value => [value.childId, value.ref, value.entries.length]), [[child, "master", 0]])
   await assert.rejects(outbox.create({ childId: "../x", parent, depth: 1, ref: "master" }))
 })
 
@@ -60,4 +60,13 @@ test("concurrent appends are all kept, and a stopped outbox with everything deli
   assert.equal(await outbox.update(child, current => { for (const entry of current.entries) entry.delivered = true }), null)
   assert.deepEqual(await readdir(join(root, "children")), [])
   await outbox.flushed()
+})
+
+test("unparseable child files are counted and the others still listed", async t => {
+  const { root, outbox } = await store(t)
+  await outbox.create({ childId: child, parent, depth: 1, ref: "master" })
+  await writeFile(join(root, "children", "00000000-0000-4000-8000-000000000009.json"), "{not json")
+  const listed = await outbox.list()
+  assert.equal(listed.unreadable, 1)
+  assert.deepEqual(listed.outboxes.map(value => value.childId), [child])
 })

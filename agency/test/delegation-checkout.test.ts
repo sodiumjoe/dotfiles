@@ -83,3 +83,9 @@ test("box git commands never wait on a credential prompt", () => {
   assert.equal(env.GIT_TERMINAL_PROMPT, "0")
   assert.equal(env.PATH, process.env.PATH)
 })
+
+test("runs box git without prompts", () => {
+  const original = process.env.GIT_SSH_COMMAND
+  process.env.GIT_SSH_COMMAND = "ssh -o BatchMode=no"
+  try { assert.equal(gitEnvironment().GIT_SSH_COMMAND, "ssh -o BatchMode=yes") } finally { if (original === undefined) delete process.env.GIT_SSH_COMMAND; else process.env.GIT_SSH_COMMAND = original }
+})
