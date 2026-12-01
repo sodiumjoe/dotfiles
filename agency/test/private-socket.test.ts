@@ -70,3 +70,17 @@ test("a closed server keeps no identity, so a second close cannot remove a socke
   await new Promise<void>(resolve => server.close(() => resolve()))
   assert.equal(existsSync(join(root, "x.sock")), true)
 })
+
+test("a lookup failure other than a missing socket rejects instead of reporting that the socket was lost", async t => {
+  if (process.getuid?.() === 0) return t.skip("root bypasses directory permissions")
+  const root = await privateRoot(t)
+  const server = await bindPrivateSocket(root, "x.sock", answering("a"))
+  t.after(() => closed(server))
+  await chmod(root, 0o000)
+  try {
+    await assert.rejects(ownsPrivateSocket(server), (error: NodeJS.ErrnoException) => error.code === "EACCES")
+  } finally {
+    await chmod(root, 0o700)
+  }
+  assert.equal(await ownsPrivateSocket(server), true)
+})

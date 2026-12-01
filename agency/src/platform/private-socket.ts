@@ -107,8 +107,9 @@ export async function ownsPrivateSocket(server: Server): Promise<boolean> {
   try {
     const stats = await lstat(identity.path)
     return stats.dev === identity.dev && stats.ino === identity.ino
-  } catch {
-    return false
+  } catch (error) {
+    if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") return false
+    throw error
   }
 }
 

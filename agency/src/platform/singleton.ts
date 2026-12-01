@@ -294,8 +294,8 @@ async function waitForExisting(root: string, adapter: PlatformAdapter, deadline:
 }
 
 async function refuseServedSocket(root: string): Promise<void> {
-  const serving = await socketAccepts(join(root, "handler.sock"), 500).then(() => true, () => false)
-  if (serving) throw new Error("a Handler is serving handler.sock without a matching record")
+  const absent = await socketAccepts(join(root, "handler.sock"), 500).then(() => false, (error: unknown) => typeof error === "object" && error !== null && "code" in error && (error.code === "ENOENT" || error.code === "ECONNREFUSED"))
+  if (!absent) throw new Error("a Handler is serving handler.sock without a matching record")
 }
 
 export function productionHandlerCommand(): HandlerCommand { return { file: process.execPath, args: [fileURLToPath(new URL("../main.js", import.meta.url)), "internal-handler"] } }

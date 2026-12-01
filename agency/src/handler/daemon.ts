@@ -350,7 +350,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       void checkOwnership(owned).then(result => {
         checking = false
         if (result !== "superseded" || !ready() || launchContext.shutdownPending()) return
-        events.appendSync({ type: "handler_superseded", generation: options.generation })
+        try { events.appendSync({ type: "handler_superseded", generation: options.generation }) } catch {}
         superseded = true
         onSignal()
       })

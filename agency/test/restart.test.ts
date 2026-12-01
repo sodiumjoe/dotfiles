@@ -187,7 +187,7 @@ test("a Handler restores its record after a failed start and the next start conn
 test("a Handler whose socket was taken exits and leaves the new Handler reachable", async t => {
   const f = await liveHandlerFixture(t, { ownershipCheckMs: 200 }), before = await f.handler()
   await prepareFixtureExit(before.process!.pid)
-  for (const name of ["handler.json", "handler.sock", "acp.sock", "bridge.sock", "attachment.sock"]) await rm(join(f.paths.runtimeRoot, name), { force: true })
+  for (const name of ["handler.sock", "handler.json", "acp.sock", "bridge.sock", "attachment.sock"]) await rm(join(f.paths.runtimeRoot, name), { force: true })
   await f.restart()
   const after = await f.handler()
   assert.notEqual(after.generation, before.generation)
