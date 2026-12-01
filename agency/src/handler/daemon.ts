@@ -28,6 +28,7 @@ import { readHandlerRecord, writeHandlerRecord } from "../platform/private-state
 import { sameProcess, type HandlerGenerationRecord, type PlatformAdapter, type ProcessIdentity } from "../platform/types.js"
 import { acpSocketPath, type PlatformPaths } from "../platform/paths.js"
 import { shutdownHandler, type ShutdownContext } from "./shutdown.js"
+import { checkOwnership } from "./ownership.js"
 import { consumeCleanShutdown, markCleanShutdownSync, openEventLog, type EventLog } from "./event-log.js"
 import { createAgentIndex } from "../agent/agent-index.js"
 import { migrateIndex } from "../agent/index-migration.js"
@@ -62,6 +63,7 @@ export type HandlerOptions = {
   distDigest?: string | null
   attentionNotify?: (title: string, message: string) => void
   delegationRoots?: string[]
+  ownershipCheckMs?: number
 }
 
 export function receiveStart(gate: Duplex, status: Duplex, timeoutMs = 5000): Promise<void> {
@@ -119,6 +121,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   let remotes: ReturnType<typeof createRemoteRosters> | undefined
   let attentionTimer: NodeJS.Timeout | undefined
   let coordinatorTimer: NodeJS.Timeout | undefined
+  let ownershipTimer: NodeJS.Timeout | undefined, superseded = false
   let coordinator: Coordinator | undefined
   let delegateEntry: ReturnType<typeof createDelegateEntry> | undefined
   let watchingTable = false
@@ -135,6 +138,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const attempts = [
       () => remotes?.close(),
       () => { if (attentionTimer) clearInterval(attentionTimer) },
+      () => { if (ownershipTimer) clearInterval(ownershipTimer) },
       () => { if (coordinatorTimer) clearInterval(coordinatorTimer); watchingTable = false },
       () => router?.close(),
       () => bridge?.close(),
@@ -231,7 +235,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     if (!(await consumeCleanShutdown(root)) && events.lastSequence() > 0) events.append({ type: "handler_unclean_exit" })
     events.append({ type: "handler_started", generation: options.generation })
     let stopped = false
-    recordStop = () => { if (stopped) return; stopped = true; events.appendSync({ type: "handler_stopped", generation: options.generation }); markCleanShutdownSync(root) }
+    recordStop = () => { if (stopped) return; stopped = true; events.appendSync({ type: "handler_stopped", generation: options.generation }); if (!superseded) markCleanShutdownSync(root) }
     recordFailure = error => events.appendSync({ type: "handler_failed", generation: options.generation, message: String(error).slice(0, 512) })
     const launchContext = { paths: options.paths, adapter: options.adapter, state, shutdownPending: () => termination || shutdown?.pending !== undefined || shutdown?.accepted !== undefined }
     const agentIndex = createAgentIndex(root)
@@ -338,6 +342,20 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     checkStartup()
     shutdown = { record: current, state, closeAfterReply: close, agents: core, flush: () => servedBox.flushed() }
     state.phase = "ready"
+    const readyRecord = current, owned = { root: options.paths.runtimeRoot, generation: options.generation, record: () => readyRecord, server, adapter: options.adapter }
+    let checking = false
+    ownershipTimer = setInterval(() => {
+      if (checking || !ready() || launchContext.shutdownPending()) return
+      checking = true
+      void checkOwnership(owned).then(result => {
+        checking = false
+        if (result !== "superseded" || !ready() || launchContext.shutdownPending()) return
+        events.appendSync({ type: "handler_superseded", generation: options.generation })
+        superseded = true
+        onSignal()
+      })
+    }, options.ownershipCheckMs ?? 60000)
+    ownershipTimer.unref()
     void core?.resumeHandoff(destinationEnvironment(process.env)).catch(() => undefined)
     stopWatch = servedBox.watch()
     void servedBox.sweep().catch(() => undefined)

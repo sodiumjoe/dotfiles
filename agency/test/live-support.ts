@@ -8,6 +8,7 @@ import { fileURLToPath } from "node:url"
 import type { TestContext } from "node:test"
 import { controlFixture, until } from "./control-support.js"
 import { readHandlerRecord } from "../src/platform/private-state.js"
+import type { StartTransition } from "../src/platform/singleton.js"
 import { PROTOCOL } from "../src/control/protocol.js"
 import { exchangeLive, REQUEST_PROTOCOL, type LiveOperation, type LiveResult } from "../src/live/protocol.js"
 import { RequestError } from "../src/live/errors.js"
@@ -18,10 +19,10 @@ import { createAcpPeer, type AcpPeer } from "./acp-peer.js"
 
 export type StartInput = Partial<Extract<LiveOperation, { op: "start" }>>
 
-export async function liveHandlerFixture(t: TestContext, options: { delegationRoots?: string[] } = {}) {
+export async function liveHandlerFixture(t: TestContext, options: { delegationRoots?: string[]; ownershipCheckMs?: number } = {}) {
   const homes = await mkdtemp(join(tmpdir(), "agency-homes-"))
   t.after(() => rm(homes, { recursive: true, force: true }))
-  const f = await controlFixture(t, options.delegationRoots ? { delegationRoots: options.delegationRoots } : {}, fileURLToPath(new URL("./fixtures/live-handler.js", import.meta.url)), { CODEX_HOME: join(homes, "codex"), CLAUDE_CONFIG_DIR: join(homes, "claude") })
+  const f = await controlFixture(t, { ...(options.delegationRoots ? { delegationRoots: options.delegationRoots } : {}), ...(options.ownershipCheckMs ? { ownershipCheckMs: options.ownershipCheckMs } : {}) }, fileURLToPath(new URL("./fixtures/live-handler.js", import.meta.url)), { CODEX_HOME: join(homes, "codex"), CLAUDE_CONFIG_DIR: join(homes, "claude") })
   const workspace = join(f.root, "workspace"), otherWorkspace = join(f.root, "other-workspace")
   await mkdir(workspace, { mode: 0o700 }); await mkdir(otherWorkspace, { mode: 0o700 })
   const profiles: ProviderProfile[] = []
@@ -40,8 +41,8 @@ export async function liveHandlerFixture(t: TestContext, options: { delegationRo
   await writeFile(join(f.paths.persistentRoot, "catalog/backends.json"), JSON.stringify({ version: 1, defaultBackendId: "codex-acp", backends: profiles.map(value => ({ id: value.id, args: [], environmentDefaults: { FIXTURE_ROOT: f.root, FIXTURE_BACKEND: value.id, FIXTURE_SELECTION: "true", FIXTURE_HISTORY_ROOT: homes }, initial: {}, compatibilityId: "fixture-v1" })) }), { mode: 0o600 })
   const handler = () => readHandlerRecord(join(f.paths.runtimeRoot, "handler.json"))
   const environment = () => ({ ...Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined)), FIXTURE_ROOT: f.root, FIXTURE_SCENARIO: "normal" })
-  const startHandler = async () => {
-    try { await f.start(15000) } catch (error) { throw new Error("fixture startup failed: " + await readFile(join(f.root, "failure"), "utf8").catch(() => ""), { cause: error }) }
+  const startHandler = async (hook?: (transition: StartTransition) => Promise<void>) => {
+    try { return await f.start(15000, hook) } catch (error) { throw new Error("fixture startup failed: " + await readFile(join(f.root, "failure"), "utf8").catch(() => ""), { cause: error }) }
   }
   await startHandler()
   async function request(operation: LiveOperation): Promise<LiveResult> {

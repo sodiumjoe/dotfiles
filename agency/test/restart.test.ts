@@ -1,11 +1,12 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { lstat, rm, writeFile } from "node:fs/promises"
+import { lstat, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { fileExists, until } from "./control-support.js"
+import { prepareFixtureExit } from "./fixtures/fixture-spawn.js"
 import { runControl, productionControlDependencies, type ControlDependencies } from "../src/cli/control.js"
 import { runRestart } from "../src/cli/restart.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
@@ -163,6 +164,45 @@ test("a start after a lost record fails and leaves the serving Handler's sockets
   const reply = await f.call({ protocol: PROTOCOL, requestId: randomUUID(), handlerGeneration: before.generation, op: "status" })
   assert.equal(reply.ok, true)
   await writeHandlerRecord(recordPath, before)
+  await f.verifyZeroSurvivors()
+})
+test("a Handler whose record was deleted rewrites it and stays ready", async t => {
+  const f = await liveHandlerFixture(t, { ownershipCheckMs: 200 }), before = await f.handler()
+  await rm(join(f.paths.runtimeRoot, "handler.json"))
+  await until(async () => (await f.handler().catch(() => null))?.generation === before.generation ? true : undefined, 15000)
+  const status = await f.call({ protocol: PROTOCOL, requestId: randomUUID(), handlerGeneration: before.generation, op: "status" })
+  assert.equal(status.ok && "phase" in status.result ? status.result.phase : null, "ready")
+  assert.equal((await f.events()).some(event => event.type === "handler_superseded"), false)
+  await f.verifyZeroSurvivors()
+})
+
+test("a Handler restores its record after a failed start and the next start connects to it", async t => {
+  const f = await liveHandlerFixture(t, { ownershipCheckMs: 200 }), before = await f.handler(), recordPath = join(f.paths.runtimeRoot, "handler.json")
+  await assert.rejects(f.restart(async transition => { if (transition === "lock_acquired") await rm(recordPath) }))
+  await until(async () => (await f.handler().catch(() => null))?.generation === before.generation ? true : undefined, 15000)
+  assert.equal((await f.restart()).record.generation, before.generation)
+  await f.verifyZeroSurvivors()
+})
+
+test("a Handler whose socket was taken exits and leaves the new Handler reachable", async t => {
+  const f = await liveHandlerFixture(t, { ownershipCheckMs: 200 }), before = await f.handler()
+  await prepareFixtureExit(before.process!.pid)
+  for (const name of ["handler.json", "handler.sock", "acp.sock", "bridge.sock", "attachment.sock"]) await rm(join(f.paths.runtimeRoot, name), { force: true })
+  await f.restart()
+  const after = await f.handler()
+  assert.notEqual(after.generation, before.generation)
+  await until(async () => await f.observe(before.process!.pid) === null ? true : undefined, 15000)
+  const status = await f.call({ protocol: PROTOCOL, requestId: randomUUID(), handlerGeneration: after.generation, op: "status" })
+  assert.deepEqual([status.ok, status.handlerGeneration], [true, after.generation])
+  for (const name of ["handler.sock", "acp.sock", "bridge.sock"]) assert.ok((await lstat(join(f.paths.runtimeRoot, name))).isSocket(), name)
+  assert.ok((await f.events()).some(event => event.type === "handler_superseded" && event.generation === before.generation))
+  await f.verifyZeroSurvivors()
+})
+
+test("a Handler refreshes its record's times", async t => {
+  const f = await liveHandlerFixture(t, { ownershipCheckMs: 200 }), recordPath = join(f.paths.runtimeRoot, "handler.json"), old = new Date(Date.now() - 5 * 86400000)
+  await utimes(recordPath, old, old)
+  await until(async () => Date.now() - (await stat(recordPath)).mtimeMs < 60000 ? true : undefined, 15000)
   await f.verifyZeroSurvivors()
 })
 
