@@ -1,10 +1,23 @@
-import { chmod, lstat, realpath, unlink } from "node:fs/promises"
+import { randomBytes } from "node:crypto"
+import { lstatSync, unlinkSync } from "node:fs"
+import { chmod, link, lstat, realpath, unlink } from "node:fs/promises"
 import { createServer, type Server, type Socket } from "node:net"
 import { isAbsolute, join, sep } from "node:path"
 import { assertPrivateDirectory } from "./private-state.js"
 import type { HandlerInspection } from "./types.js"
 
 const MAX_SOCKET_PATH_BYTES = 99
+
+const identities = new WeakMap<Server, { path: string; dev: number; ino: number }>()
+
+function removeOwnSocketSync(server: Server): void {
+  const identity = identities.get(server)
+  if (identity === undefined) return
+  try {
+    const stats = lstatSync(identity.path)
+    if (stats.dev === identity.dev && stats.ino === identity.ino) unlinkSync(identity.path)
+  } catch {}
+}
 
 function currentUid(): number {
   if (process.getuid === undefined) throw new Error("private sockets require a POSIX platform")
@@ -48,7 +61,13 @@ export async function bindPrivateSocket(root: string, name: string, connectionLi
     if (stats.isSymbolicLink()) throw new Error(`${path} is a symlink`)
     throw new Error(`${path} already exists`)
   }
+  const privatePath = socketPath(root, `${name}.${randomBytes(3).toString("hex")}`)
   const server = createServer(connectionListener)
+  const close = server.close.bind(server)
+  server.close = ((callback?: (error?: Error) => void) => {
+    removeOwnSocketSync(server)
+    return close(callback)
+  }) as Server["close"]
   try {
     await new Promise<void>((resolve, reject) => {
       const failed = (error: Error): void => {
@@ -61,14 +80,34 @@ export async function bindPrivateSocket(root: string, name: string, connectionLi
       }
       server.once("error", failed)
       server.once("listening", listening)
-      server.listen(path)
+      server.listen(privatePath)
     })
-    await chmod(path, 0o600)
+    await chmod(privatePath, 0o600)
+    try {
+      await link(privatePath, path)
+    } catch (error) {
+      if (typeof error === "object" && error !== null && "code" in error && error.code === "EEXIST") throw new Error(`${path} already exists`)
+      throw error
+    }
+    const stats = await lstat(path)
+    identities.set(server, { path, dev: stats.dev, ino: stats.ino })
+    await unlink(privatePath)
     await assertPrivateSocket(root, name)
     return server
   } catch (error) {
     await new Promise<void>(resolve => server.close(() => resolve()))
     throw error
+  }
+}
+
+export async function ownsPrivateSocket(server: Server): Promise<boolean> {
+  const identity = identities.get(server)
+  if (identity === undefined) return false
+  try {
+    const stats = await lstat(identity.path)
+    return stats.dev === identity.dev && stats.ino === identity.ino
+  } catch {
+    return false
   }
 }
 
