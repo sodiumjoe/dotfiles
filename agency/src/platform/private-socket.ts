@@ -66,6 +66,7 @@ export async function bindPrivateSocket(root: string, name: string, connectionLi
   const close = server.close.bind(server)
   server.close = ((callback?: (error?: Error) => void) => {
     removeOwnSocketSync(server)
+    identities.delete(server)
     return close(callback)
   }) as Server["close"]
   try {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { chmod, mkdtemp, readdir, realpath, rm, unlink } from "node:fs/promises"
+import { chmod, link, mkdtemp, readdir, realpath, rm, unlink } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { createConnection, createServer, type Server } from "node:net"
 import { tmpdir } from "node:os"
@@ -58,4 +58,15 @@ test("binding refuses an existing public path and ignores a stray private name",
   t.after(() => closed(first))
   await assert.rejects(bindPrivateSocket(root, "x.sock"), /already exists/)
   assert.equal(await read(join(root, "x.sock")), "a")
+})
+
+test("a closed server keeps no identity, so a second close cannot remove a socket that reuses its inode", async t => {
+  const root = await privateRoot(t)
+  const server = await bindPrivateSocket(root, "x.sock", answering("a"))
+  await link(join(root, "x.sock"), join(root, "kept"))
+  await closed(server)
+  await link(join(root, "kept"), join(root, "x.sock"))
+  assert.equal(await ownsPrivateSocket(server), false)
+  await new Promise<void>(resolve => server.close(() => resolve()))
+  assert.equal(existsSync(join(root, "x.sock")), true)
 })
