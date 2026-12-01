@@ -676,4 +676,48 @@ describe("Agency screen", function()
         assert.are.equal(chat, f.manager.widget.win_nrs.chat)
         assert.is_true(vim.api.nvim_win_is_valid(chat))
     end)
+
+    it("closes quickfix and terminal splits but keeps winfixbuf, widget and Agentic splits", function()
+        f.flush()
+        local chat = f.manager.widget.win_nrs.chat
+        local widgets = {}
+        for _, win in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+            if vim.w[win].agentic_bufnr ~= nil then widgets[#widgets + 1] = win end
+        end
+        vim.api.nvim_set_current_win(chat)
+        vim.cmd("split")
+        local agentic = vim.api.nvim_get_current_win()
+        assert.are.equal("AgenticChat", vim.bo[vim.api.nvim_win_get_buf(agentic)].filetype)
+        vim.cmd("split")
+        local fixed = vim.api.nvim_get_current_win()
+        vim.cmd("enew")
+        vim.wo[fixed].winfixbuf = true
+        vim.cmd("split")
+        vim.cmd("terminal")
+        local terminal = vim.api.nvim_get_current_win()
+        vim.cmd("split")
+        vim.cmd("copen")
+        local quickfix = vim.api.nvim_get_current_win()
+        assert.are.equal("quickfix", vim.bo[vim.api.nvim_win_get_buf(quickfix)].buftype)
+        vim.api.nvim_set_current_win(chat)
+        require("sodium.utils").close_non_agentic_windows()
+        local fixed_open = vim.api.nvim_win_is_valid(fixed)
+        if fixed_open then vim.wo[fixed].winfixbuf = false end
+        assert.is_false(vim.api.nvim_win_is_valid(quickfix))
+        assert.is_false(vim.api.nvim_win_is_valid(terminal))
+        assert.is_true(fixed_open)
+        assert.is_true(vim.api.nvim_win_is_valid(agentic))
+        for _, win in ipairs(widgets) do
+            assert.is_true(vim.api.nvim_win_is_valid(win))
+        end
+    end)
+
+    it("finds an editor window without the screen's document window", function()
+        f.flush()
+        local chat = f.manager.widget.win_nrs.chat
+        local plain = editor()
+        assert.is_not_nil(plain)
+        vim.api.nvim_set_current_win(chat)
+        assert.are.equal(plain, require("sodium.utils").editor_window())
+    end)
 end)

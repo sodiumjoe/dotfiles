@@ -67,26 +67,21 @@ M.spinner_frames = {
     "",
 }
 
-local function editing_window(w)
-    return vim.w[w].agentic_bufnr == nil
-        and vim.api.nvim_win_get_config(w).relative == ""
-        and not vim.api.nvim_get_option_value("filetype", { buf = vim.api.nvim_win_get_buf(w) }):match("^Agentic")
-        and not vim.wo[w].winfixbuf
-end
-
 function M.editor_window()
+    local screen = require("sodium.agency.screen")
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
-        if editing_window(w) then
+        if screen.split_window(w) and not vim.wo[w].winfixbuf then
             return w
         end
     end
 end
 
 function M.close_non_agentic_windows()
+    local screen = require("sodium.agency.screen")
     local current = vim.api.nvim_get_current_win()
     for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
         if w ~= current then
-            if editing_window(w) then
+            if screen.split_window(w) and not vim.wo[w].winfixbuf then
                 pcall(vim.api.nvim_win_close, w, true)
             end
         end

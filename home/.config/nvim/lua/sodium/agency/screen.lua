@@ -16,6 +16,10 @@ end
 local function split_win(win)
     return vim.api.nvim_win_get_config(win).relative == "" and not widget_win(win)
 end
+function M.split_window(win)
+    return vim.api.nvim_win_is_valid(win) and split_win(win)
+        and not vim.bo[vim.api.nvim_win_get_buf(win)].filetype:match("^Agentic")
+end
 local function tabpage(tab)
     return (tab == nil or tab == 0) and vim.api.nvim_get_current_tabpage() or tab
 end
@@ -35,14 +39,11 @@ end
 M.documents = documents
 
 local function target(win)
-    if not vim.api.nvim_win_is_valid(win) or not split_win(win) or vim.wo[win][0].winfixbuf then
+    if not M.split_window(win) or vim.wo[win][0].winfixbuf then
         return false
     end
     local buf = vim.api.nvim_win_get_buf(win)
-    local filetype = vim.bo[buf].filetype
-    return not EXCLUDED_BUFTYPES[vim.bo[buf].buftype]
-        and not EXCLUDED_FILETYPES[filetype]
-        and not filetype:match("^Agentic")
+    return not EXCLUDED_BUFTYPES[vim.bo[buf].buftype] and not EXCLUDED_FILETYPES[vim.bo[buf].filetype]
 end
 
 function M.manager()
