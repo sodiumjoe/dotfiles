@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { createPool, poolName, poolOrigin } from "../src/delegation/pool.js"
-import { POOL_NAME } from "../src/delegation/coordinator.js"
+import { createPool, POOL_NAME, poolName, poolOrigin } from "../src/delegation/pool.js"
+import { POOL_NAME as REEXPORTED } from "../src/delegation/coordinator.js"
 
 const HOST_ID = "a".repeat(64)
 const status = (hostId = HOST_ID) => JSON.stringify({ protocol: "agency-control/2", ok: true, result: { phase: "ready", hostId } })
@@ -38,6 +38,7 @@ test("names a pool box from its origin", () => {
   assert.equal(poolOrigin(null), "agency")
   assert.equal(poolName("climate", hex("ab12", "cd34"), new Set(["climate-agency-ab12"])), "climate-agency-cd34")
   assert.match(poolName("x", () => "ff00", new Set()), POOL_NAME)
+  assert.equal(REEXPORTED, POOL_NAME)
 })
 
 test("creates, maps SSH, finds and enrolls a box", { timeout: 5000 }, async () => {
@@ -51,6 +52,14 @@ test("creates, maps SSH, finds and enrolls a box", { timeout: 5000 }, async () =
   assert.deepEqual(h.sshCalls, ["box.host"])
   assert.deepEqual(h.enrolled, [{ hostId: HOST_ID, hostname: "box.host" }])
   assert.equal(h.refreshes(), 1)
+})
+
+test("keeps going when map-ssh fails", { timeout: 5000 }, async () => {
+  const name = "climate-agency-ab12"
+  const h = harness({ run: async args => { if (args[1] === "map-ssh") throw new Error("\u001b[31mmap-ssh failed\u001b[0m"); return args[1] === "list" ? JSON.stringify([{ name, host: "box.host" }]) : "" } })
+  assert.deepEqual(await h.pool.create(name), { hostId: HOST_ID, hostname: "box.host" })
+  assert.deepEqual(h.calls.map(call => call.args[1]), ["new", "map-ssh", "list"])
+  assert.deepEqual(h.enrolled, [{ hostId: HOST_ID, hostname: "box.host" }])
 })
 
 test("waits for the box to be listed and its Handler ready", { timeout: 5000 }, async () => {

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { hash, id, keys, object, providerId, text, type ProviderId } from "../config/validate.js"
 import type { JsonObject } from "../agent/session-config.js"
 import type { RemoteHost } from "../hosts/remote-rosters.js"
@@ -7,9 +7,10 @@ import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protoc
 import type { ChildView } from "./box.js"
 import type { ParentLink } from "./outbox.js"
 import { longText, validated } from "./requests.js"
+import { POOL_NAME, poolName, poolOrigin, type Pool, type PoolBox } from "./pool.js"
 
-export const POOL_NAME = /^(.+)-agency-[0-9a-f]{4}$/
-const IDLE_MS = 3600000, FAILURE_MS = 3600000, FAILURE_MISSES = 3
+export { POOL_NAME } from "./pool.js"
+const IDLE_MS = 3600000, FAILURE_MS = 3600000, FAILURE_MISSES = 3, DELETE_AFTER_MS = 86400000, READY_MS = 600000, RECOVER_MS = 3600000, NO_BOX = "no free pool box"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, HOST = /^[0-9a-f]{64}$/
 const ENTRY_STATES = ["answer", "failed", "interrupted"]
 
@@ -19,6 +20,7 @@ export type DelegateRequest =
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
 export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void }
+type Pending = { parent: ParentLink; box: string | null; hostId: string | null; state: "choosing" | "creating" | "starting"; cancelled: boolean }
 type Failure = { childId: string; parent: ParentLink; box: string | null; submissionId: string; text: string; at: number; misses: number }
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
@@ -68,16 +70,38 @@ export async function acceptUpward(payload: unknown, sourceHostId: string, coord
   } catch (error) { return liveErrorReply({ requestId }, error) }
 }
 
-export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number }): Coordinator {
-  const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS
+export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; enrolled?(): Promise<string[]>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+  const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
   const queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
+  const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
+  const seen = new Map<string, boolean>(), epoch = new Map<string, number>(), fresh = new Map<string, number | undefined>(), idleSince = new Map<string, number>()
+  let recoveredAt = now()
   const host = (hostId: string): RemoteHost | undefined => input.hosts().find(value => value.hostId === hostId)
-  const pool = (value: RemoteHost): boolean => value.name !== null && POOL_NAME.test(value.name)
-  const boxName = (hostId: string): string => { const value = host(hostId); return value?.name ?? value?.hostname.split(".")[0] ?? hostId.slice(0, 8) }
-  const hostName = (hostId: string): string => { if (hostId === input.hostId) return "laptop"; const value = host(hostId); return value?.name ?? value?.hostname.split(".")[0] ?? "" }
+  const nameOf = (value: RemoteHost): string | null => value.name ?? named.get(value.hostId) ?? null
+  const pool = (value: RemoteHost): boolean => { const name = nameOf(value); return name !== null && POOL_NAME.test(name) }
+  const boxName = (hostId: string): string => { const value = host(hostId); return value?.name ?? named.get(hostId) ?? value?.hostname.split(".")[0] ?? hostId.slice(0, 8) }
+  const hostName = (hostId: string): string => { if (hostId === input.hostId) return "laptop"; const value = host(hostId); return value?.name ?? named.get(hostId) ?? value?.hostname.split(".")[0] ?? "" }
+  const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
   const same = (a: ParentLink, b: ParentLink): boolean => a.hostId === b.hostId && a.agentId === b.agentId
   const label = (childId: string, box: string | null, state: string, note = ""): string => "[Agency child " + childId.slice(0, 8) + " · " + (box ?? "no box") + " · " + state + note + "]"
+  const observe = (): void => {
+    const at = now()
+    for (const value of input.hosts()) {
+      const up = value.state === "online"
+      if (up && seen.get(value.hostId) !== true) epoch.set(value.hostId, (epoch.get(value.hostId) ?? 0) + 1)
+      seen.set(value.hostId, up)
+      if (!up) continue
+      if (value.agents.some(row => row.live !== null)) idleSince.delete(value.hostId); else if (!idleSince.has(value.hostId)) idleSince.set(value.hostId, at)
+    }
+  }
+  const wake = (): void => { for (const [hostId, done] of [...waiting]) if (host(hostId)?.state === "online") done() }
+  const appear = (hostId: string): Promise<boolean> => new Promise(resolve => {
+    if (host(hostId)?.state === "online") { resolve(true); return }
+    const timer = setTimeout(() => { waiting.delete(hostId); resolve(false) }, READY_MS)
+    timer.unref()
+    waiting.set(hostId, () => { clearTimeout(timer); waiting.delete(hostId); resolve(true) })
+  })
   const enqueue = (parent: ParentLink, key: string, job: () => Promise<void>): void => {
     if (queued.has(key)) return
     queued.add(key)
@@ -129,6 +153,8 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       try {
         do {
           state.again = false
+          observe()
+          const at = epoch.get(hostId)
           const reply = await input.request(hostId, { op: "children" })
           if (!Array.isArray(reply.children)) throw new RequestError("FAILED", "invalid children reply")
           if (!host(hostId)) return
@@ -139,59 +165,115 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           if (checked.includes(null) || (reply.unreadable !== undefined && reply.unreadable !== 0)) unreadable.add(hostId); else unreadable.delete(hostId)
           stale.delete(hostId)
           cache.set(hostId, views)
+          fresh.set(hostId, at)
           for (const view of views) queueOutbox(hostId, view)
         } while (state.again)
-      } catch (error) { stale.add(hostId); throw error } finally { reads.delete(hostId) }
+      } catch (error) { stale.add(hostId); fresh.delete(hostId); throw error } finally { reads.delete(hostId) }
     })()
     reads.set(hostId, state)
     return state.done
   }
   async function choose(origin: string, tried: Set<string>): Promise<RemoteHost | string> {
     const hosts = input.hosts()
-    if (hosts.length && hosts.every(value => value.name === null)) return "no free pool box (pool names are unavailable; check pay remote list)"
-    const open = (value: RemoteHost): boolean => value.state === "online" && !tried.has(value.hostId) && !reserved.has(value.hostId) && !value.agents.some(row => row.live !== null)
-    const boxes = hosts.filter(value => pool(value) && open(value)), own = (value: RemoteHost): boolean => POOL_NAME.exec(value.name!)![1] === origin
+    if (hosts.length && hosts.every(value => nameOf(value) === null)) return "no free pool box (pool names are unavailable; check pay remote list)"
+    const open = (value: RemoteHost): boolean => value.state === "online" && !tried.has(value.hostId) && !reserved.has(value.hostId) && !deleting.has(value.hostId) && !creating.has(nameOf(value) ?? "") && !value.agents.some(row => row.live !== null)
+    const mine = poolOrigin(origin), boxes = hosts.filter(value => pool(value) && open(value)), own = (value: RemoteHost): boolean => poolOrigin(POOL_NAME.exec(nameOf(value)!)![1]!) === mine
     await Promise.all(boxes.filter(box => !cache.has(box.hostId) || stale.has(box.hostId)).map(box => read(box.hostId).catch(() => undefined)))
     const free = (hostId: string): boolean => {
       const value = host(hostId)
       return !!value && open(value) && !stale.has(hostId) && !unreadable.has(hostId) && cache.get(hostId)?.every(view => view.stopped) === true
     }
     const box = [...boxes.filter(own), ...boxes.filter(value => !own(value))].find(value => free(value.hostId))
-    if (!box) return "no free pool box"
+    if (!box) return NO_BOX
     reserved.add(box.hostId)
     return box
   }
-  const fail = (childId: string, parent: ParentLink, box: string | null, message: string): void => { failures.push({ childId, parent, box, submissionId: randomUUID(), text: message, at: now(), misses: 0 }) }
-  async function launch(childId: string, request: Extract<DelegateRequest, { op: "start" }>): Promise<void> {
-    const tried = new Set<string>()
+  const fail = (childId: string, parent: ParentLink, box: string | null, text: string): Failure => { const failure = { childId, parent, box, submissionId: randomUUID(), text, at: now(), misses: 0 }; failures.push(failure); return failure }
+  async function create(pool: Pool, job: Pending, origin: string, give: (box: string | null, text: string, soon?: boolean) => void): Promise<RemoteHost | null> {
+    const taken = new Set([...input.hosts().map(value => value.name).filter((value): value is string => value !== null), ...named.values(), ...creating])
+    const name = poolName(poolOrigin(origin), () => randomBytes(2).toString("hex"), taken)
+    job.state = "creating"; job.box = name
+    creating.add(name)
+    let made: PoolBox
+    try { made = await pool.create(name) } catch (error) { give(name, "could not create " + name + ": " + message(error), true); return null } finally { creating.delete(name) }
+    named.set(made.hostId, name)
+    if (job.cancelled) return null
+    reserved.add(made.hostId); job.hostId = made.hostId
+    const up = await appear(made.hostId), box = host(made.hostId)
+    if (!job.cancelled && up && box) return box
+    reserved.delete(made.hostId)
+    if (!job.cancelled) give(name, name + " did not come online within 10 minutes", true)
+    return null
+  }
+  async function launch(childId: string, request: Extract<DelegateRequest, { op: "start" }>, job: Pending): Promise<void> {
+    const tried = new Set<string>(), origin = hostName(request.parent.hostId)
+    const give = (box: string | null, text: string, soon = false): void => {
+      pending.delete(childId)
+      if (job.cancelled) return
+      const failure = fail(childId, request.parent, box, text)
+      if (soon) queueFailure(failure)
+    }
     for (;;) {
-      const box = await choose(hostName(request.parent.hostId), tried)
-      if (typeof box === "string") return fail(childId, request.parent, null, box)
+      job.state = "choosing"; job.box = null; job.hostId = null
+      const chosen = await choose(origin, tried)
+      const box = chosen === NO_BOX && input.pool && !job.cancelled ? await create(input.pool, job, origin, give) : chosen
+      if (box === null) return
+      if (typeof box === "string") return give(null, box)
+      if (job.cancelled) { reserved.delete(box.hostId); return }
       const name = boxName(box.hostId)
       tried.add(box.hostId)
+      job.state = "starting"; job.box = name; job.hostId = box.hostId
       try {
         await input.request(box.hostId, { op: "child-start", childId, parent: request.parent, depth: request.depth, task: request.task, ref: request.ref, remote: request.remote, path: request.path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}) })
         const views = cache.get(box.hostId) ?? []
         if (!views.some(view => view.childId === childId)) cache.set(box.hostId, [...views, { version: 1, childId, parent: request.parent, depth: request.depth, ref: request.ref, createdAt: new Date(now()).toISOString(), open: null, stopped: false, dropped: 0, entries: [], live: null, title: null, moved: false }])
+        pending.delete(childId)
+        const view = current(box.hostId, childId)
+        if (job.cancelled && view) { view.stopped = true; void input.request(box.hostId, { op: "child-stop", childId }).catch(() => { view.stopped = false }) }
         return
       } catch (error) {
         if (error instanceof RequestError && error.code === "BUSY") { cache.delete(box.hostId); continue }
-        return fail(childId, request.parent, name, "could not start the child on " + name + ": " + (error instanceof Error ? error.message : String(error)))
+        return give(name, "could not start the child on " + name + ": " + message(error))
       } finally { reserved.delete(box.hostId) }
     }
   }
   function start(request: Extract<DelegateRequest, { op: "start" }>): JsonObject {
-    const childId = randomUUID()
+    const childId = randomUUID(), job: Pending = { parent: request.parent, box: null, hostId: null, state: "choosing", cancelled: false }
     parents.set(childId, request.parent)
-    void launch(childId, request).catch(error => fail(childId, request.parent, null, "could not start the child: " + (error instanceof Error ? error.message : String(error))))
+    pending.set(childId, job)
+    void launch(childId, request, job).catch(error => { pending.delete(childId); if (!job.cancelled) fail(childId, request.parent, null, "could not start the child: " + message(error)) })
     return { state: "starting", childId, box: null }
+  }
+  const recover = (): void => {
+    recoveredAt = now()
+    const { pool, enrolled } = input
+    if (!pool || !enrolled) return
+    void (async () => {
+      const hostnames = await enrolled()
+      if (!hostnames.length) return
+      for (const box of await pool.unfinished(new Set(hostnames))) named.set(box.hostId, box.name)
+    })().catch(error => input.log?.({ type: "pool_recover_failed", message: message(error) }))
   }
   const forget = (): void => {
     const known = new Set(input.hosts().map(value => value.hostId))
-    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale])) {
+    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting])) {
       if (known.has(hostId)) continue
       for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) parents.delete(childId)
       cache.delete(hostId); listed.delete(hostId); unreadable.delete(hostId); stale.delete(hostId)
+      seen.delete(hostId); epoch.delete(hostId); fresh.delete(hostId); idleSince.delete(hostId)
+      if (deleting.delete(hostId)) named.delete(hostId)
+    }
+  }
+  const sweep = (pool: Pool, at: number): void => {
+    for (const value of input.hosts()) {
+      const name = nameOf(value), hostId = value.hostId, since = idleSince.get(hostId)
+      if (name === null || !POOL_NAME.test(name) || value.state !== "online" || value.agents.some(row => row.live !== null) || since === undefined || at - since < deleteAfterMs) continue
+      if (reserved.has(hostId) || deleting.has(hostId) || [...pending.values()].some(job => job.hostId === hostId) || unreadable.has(hostId) || reads.has(hostId)) continue
+      if ((cache.get(hostId) ?? []).some(view => !view.stopped || view.entries.some(entry => !entry.delivered))) continue
+      if (stale.has(hostId) || !cache.has(hostId) || !fresh.has(hostId) || fresh.get(hostId) !== epoch.get(hostId)) { void read(hostId).catch(() => undefined); continue }
+      deleting.add(hostId)
+      input.log?.({ type: "pool_box_deleting", hostId, name })
+      void pool.remove(name).catch(error => { deleting.delete(hostId); input.log?.({ type: "pool_delete_failed", hostId, name, message: message(error) }) })
     }
   }
   const locate = (parent: ParentLink, childId: string): { boxId: string; view: ChildView } => {
@@ -201,15 +283,20 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     }
     throw new RequestError("NOT_FOUND", "child " + childId + " is not one of your children")
   }
+  const waitingFor = (parent: ParentLink, childId: string): Pending | undefined => { const job = pending.get(childId); return job && same(job.parent, parent) ? job : undefined }
+  recover()
   return {
     async handle(request) {
       if (request.op === "start") return start(request)
       if (request.op === "ask") {
+        if (waitingFor(request.parent, request.childId)) throw new RequestError("BUSY", "child " + request.childId + " is still starting")
         const { boxId } = locate(request.parent, request.childId)
         await input.request(boxId, { op: "child-ask", childId: request.childId, text: request.text })
         return { state: "accepted", childId: request.childId }
       }
       if (request.op === "stop") {
+        const job = waitingFor(request.parent, request.childId)
+        if (job) { job.cancelled = true; pending.delete(request.childId); return { state: "stopped", childId: request.childId } }
         const { boxId } = locate(request.parent, request.childId)
         await input.request(boxId, { op: "child-stop", childId: request.childId })
         const view = current(boxId, request.childId)
@@ -219,10 +306,13 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       const children = [...cache].flatMap(([boxId, views]) => views.filter(view => same(view.parent, request.parent)).map(view => ({
         childId: view.childId, box: boxName(boxId), state: view.stopped ? "stopped" : view.live?.activity ?? "starting",
         answers: { delivered: view.entries.filter(entry => entry.delivered).length, undelivered: view.entries.filter(entry => !entry.delivered).length }, moved: view.moved, title: view.title })))
-      return { state: "children", children }
+      const starting = [...pending].filter(([, job]) => same(job.parent, request.parent)).map(([childId, job]) => ({ childId, box: job.box, state: job.state, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }))
+      return { state: "children", children: [...children, ...starting] }
     },
     changed(hostId) {
       forget()
+      observe()
+      wake()
       const value = host(hostId)
       if (value && pool(value)) void read(hostId).catch(() => undefined)
       for (const [boxId, views] of cache) for (const view of views) if (view.parent.hostId === hostId) queueOutbox(boxId, view)
@@ -230,6 +320,8 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     },
     tick() {
       forget()
+      observe()
+      wake()
       for (const failure of [...failures]) queueFailure(failure)
       const at = now()
       for (const [boxId, views] of cache) {
@@ -242,6 +334,8 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           void input.request(boxId, { op: "child-stop", childId: view.childId }).catch(() => { view.stopped = false })
         }
       }
+      if (input.pool) sweep(input.pool, at)
+      if (at - recoveredAt >= RECOVER_MS) recover()
     },
   }
 }

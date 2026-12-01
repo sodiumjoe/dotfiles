@@ -1,5 +1,4 @@
 import { spawn } from "node:child_process"
-import { POOL_NAME } from "./coordinator.js"
 
 export type PoolBox = { hostId: string; hostname: string }
 export type Pool = {
@@ -8,6 +7,7 @@ export type Pool = {
   unfinished(enrolled: Set<string>): Promise<Array<{ name: string } & PoolBox>>
 }
 
+export const POOL_NAME = /^(.+)-agency-[0-9a-f]{4}$/
 const FAILURE_LIMIT = 2000, CREATE_TIMEOUT_MS = 30 * 60 * 1000, READY_TIMEOUT_MS = 10 * 60 * 1000, POLL_MS = 10000, LISTING_TIMEOUT_MS = 20000, MAP_TIMEOUT_MS = 5 * 60 * 1000, DELETE_TIMEOUT_MS = 5 * 60 * 1000
 const ANSI = /\u001b(?:\[[0-?]*[ -/]*[@-~]|\][^\u0007\u001b]*(?:\u0007|\u001b\\)|[@-Z\\-_])/g
 
@@ -29,7 +29,7 @@ function readyStatus(stdout: string): string | null {
   let value: any
   try { value = JSON.parse(stdout) } catch { return null }
   const hostId = value?.result?.hostId
-  return value?.protocol === "agency-control/2" && value.ok === true && value.result.phase === "ready" && typeof hostId === "string" && /^[a-f0-9]{64}$/.test(hostId) ? hostId : null
+  return value?.protocol === "agency-control/2" && value.ok === true && value.result?.phase === "ready" && typeof hostId === "string" && /^[a-f0-9]{64}$/.test(hostId) ? hostId : null
 }
 
 function listed(stdout: string): Array<{ name: string; host: string }> {
@@ -68,9 +68,9 @@ export function createPool(input: {
   return {
     async create(name) {
       await run(["remote", "new", name, "--repo", "mint:master", "--workspace", "pay-server", "--skip-confirm", "--no-open-code", "--notify-on-ready"], CREATE_TIMEOUT_MS)
-      await run(["box", "map-ssh"], MAP_TIMEOUT_MS)
-      const started = now()
       let last = `${name} was not listed with a host`
+      try { await run(["box", "map-ssh"], MAP_TIMEOUT_MS) } catch (error) { last = failureText(error) }
+      const started = now()
       for (;;) {
         try {
           const host = (await listing()).find(entry => entry.name === name)?.host

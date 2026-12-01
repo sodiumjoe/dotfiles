@@ -3,7 +3,8 @@ import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { until } from "./control-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
-import { acceptUpward, createCoordinator } from "../src/delegation/coordinator.js"
+import { acceptUpward, createCoordinator, type DelegateRequest } from "../src/delegation/coordinator.js"
+import type { Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
 import type { OutboxEntry, ParentLink } from "../src/delegation/outbox.js"
 import { unwrapReply } from "../src/delegation/reply.js"
@@ -25,7 +26,7 @@ const entry = (text: string, delivered = false): OutboxEntry => ({ submissionId:
 const view = (childId: string, parent: ParentLink, entries: OutboxEntry[] = [], extra: Partial<ChildView> = {}): ChildView => ({ version: 1, childId, parent, depth: 1, ref: "master", createdAt: "2026-11-19T00:00:00.000Z", open: null, stopped: false, dropped: 0, entries, live: null, title: null, moved: false, ...extra })
 const start = (parent: ParentLink) => ({ op: "start" as const, parent, parentName: "", depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: "." })
 
-function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number } = {}) {
+function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]> } = {}) {
   const boxes = new Map<string, ChildView[]>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
@@ -42,7 +43,7 @@ function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Pr
     if (payload.op === "deliver") return options.deliver ? options.deliver(payload) : { state: "delivered" }
     throw new Error("unexpected " + String(payload.op))
   }
-  const coordinator = createCoordinator({ hostId: own, hosts: () => structuredClone(hosts), ...(options.now ? { now: options.now } : {}), request: async (hostId, payload) => {
+  const coordinator = createCoordinator({ hostId: own, hosts: () => structuredClone(hosts), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), request: async (hostId, payload) => {
     calls.push({ hostId, payload: structuredClone(payload) })
     return options.local?.(hostId, payload) ?? answer(hostId, payload)
   } })
@@ -342,4 +343,262 @@ test("forgets a removed box", { timeout: 5000 }, async () => {
   await until(async () => sent("children").length === 2 ? true : undefined)
   await pause(20)
   assert.deepEqual(((await coordinator.handle({ op: "list", parent: parentB })).children as JsonObject[]).map(value => value.childId), [child])
+})
+const T0 = Date.parse("2026-11-19T12:00:00.000Z")
+const made = (n: number) => "e".repeat(60) + String(n).padStart(4, "0")
+function fakePool(hosts: RemoteHost[], options: { create?(name: string): Promise<void>; remove?(name: string): Promise<void> } = {}) {
+  const created: string[] = [], removed: string[] = []
+  let next = 0
+  const pool: Pool = {
+    async create(name) {
+      created.push(name)
+      await options.create?.(name)
+      const hostId = made(++next)
+      hosts.push(host(hostId, null))
+      return { hostId, hostname: "box.example" }
+    },
+    async remove(name) { removed.push(name); await options.remove?.(name) },
+    async unfinished() { return [] },
+  }
+  return { pool, created, removed }
+}
+const listOf = async (coordinator: { handle(request: DelegateRequest): Promise<JsonObject> }, parent: ParentLink) => (await coordinator.handle({ op: "list", parent })).children as JsonObject[]
+
+test("creates a box when none is free and starts the child on it, before the box is named", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [row(agent(50), "working")])], pool = fakePool(hosts)
+  const { boxes, coordinator, sent } = world(hosts, { pool: pool.pool })
+  const first = await coordinator.handle(start(parentA))
+  assert.deepEqual(first, { state: "starting", childId: first.childId!, box: null })
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  const [name] = pool.created, box = hosts.at(-1)!
+  assert.match(name!, /^climate-agency-[0-9a-f]{4}$/)
+  assert.equal(box.name, null)
+  assert.equal(call!.hostId, box.hostId)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.childId, value.box]), [[first.childId, name]])
+  boxes.get(box.hostId)![0]!.entries.push(entry("done"))
+  coordinator.changed(box.hostId)
+  await until(async () => sent("child-mark").length ? true : undefined)
+  assert.deepEqual(sent("deliver").map(value => [value.hostId, value.payload.label, value.payload.text]), [[devbox, "[Agency child " + String(first.childId).slice(0, 8) + " · " + name + " · answer]", "done"]])
+  boxes.get(box.hostId)![0]!.stopped = true
+  coordinator.changed(box.hostId)
+  await until(async () => (await listOf(coordinator, parentA))[0]?.state === "stopped" ? true : undefined)
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length === 2 ? true : undefined)
+  assert.deepEqual(sent("child-start").map(value => value.hostId), [box.hostId, box.hostId])
+  assert.equal(pool.created.length, 1)
+})
+
+test("gives two concurrent starts two new boxes", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate")], held = gate(), pool = fakePool(hosts, { create: () => held.done })
+  const { coordinator, sent } = world(hosts, { pool: pool.pool })
+  await coordinator.handle(start(parentA)); await coordinator.handle(start(parentB))
+  await until(async () => pool.created.length === 2 ? true : undefined)
+  assert.notEqual(pool.created[0], pool.created[1])
+  held.open()
+  await until(async () => sent("child-start").length === 2 ? true : undefined)
+  await pause(50)
+  assert.deepEqual(new Set(sent("child-start").map(value => value.hostId)), new Set([made(1), made(2)]))
+  assert.equal(sent("child-start").length, 2)
+  assert.equal(pool.created.length, 2)
+})
+
+test("delivers a creation failure once with pay's message and leaves nothing reserved or pending", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate")]
+  let refuse = true
+  const pool = fakePool(hosts, { create: async () => { if (refuse) throw new Error("pay remote new exited with 1: quota exceeded") } })
+  const { coordinator, sent } = world(hosts, { pool: pool.pool })
+  const reply = await coordinator.handle(start(parentA))
+  const [failure] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.equal(failure!.hostId, devbox)
+  assert.equal(failure!.payload.childId, reply.childId)
+  assert.equal(failure!.payload.label, "[Agency child " + String(reply.childId).slice(0, 8) + " · " + pool.created[0] + " · failed]")
+  assert.match(String(failure!.payload.text), /quota exceeded/)
+  coordinator.tick()
+  await pause(50)
+  assert.equal(sent("deliver").length, 1)
+  assert.deepEqual(await listOf(coordinator, parentA), [])
+  await assert.rejects(coordinator.handle({ op: "stop", parent: parentA, childId: String(reply.childId) }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
+  refuse = false
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.equal(sent("child-start")[0]!.hostId, made(1))
+  assert.equal(pool.created.length, 2)
+})
+
+test("lists and cancels a child while its box is being created", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate")], held = gate(), pool = fakePool(hosts, { create: () => held.done })
+  const { coordinator, sent } = world(hosts, { pool: pool.pool })
+  const childId = String((await coordinator.handle(start(parentA))).childId)
+  await until(async () => pool.created.length ? true : undefined)
+  assert.deepEqual(await listOf(coordinator, parentA), [{ childId, box: pool.created[0]!, state: "creating", answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }])
+  assert.deepEqual(await listOf(coordinator, parentB), [])
+  await assert.rejects(coordinator.handle({ op: "ask", parent: parentA, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "BUSY" && error.message === "child " + childId + " is still starting")
+  await assert.rejects(coordinator.handle({ op: "ask", parent: parentB, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
+  await assert.rejects(coordinator.handle({ op: "stop", parent: parentB, childId }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
+  assert.deepEqual(await coordinator.handle({ op: "stop", parent: parentA, childId }), { state: "stopped", childId })
+  assert.deepEqual(await listOf(coordinator, parentA), [])
+  held.open()
+  await until(async () => hosts.length === 2 ? true : undefined)
+  await pause(50)
+  coordinator.tick()
+  await pause(50)
+  assert.equal(sent("child-start").length + sent("deliver").length + sent("child-stop").length, 0)
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.equal(sent("child-start")[0]!.hostId, made(1))
+  assert.equal(pool.created.length, 1)
+})
+
+test("deletes a pool box idle for the configured time", { timeout: 5000 }, async () => {
+  let clock = T0
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")], logs: JsonObject[] = []
+  const pool = fakePool(hosts, { remove: async name => { if (name === "climate-agency-0002") throw new Error("pay remote delete exited with 1: not yours") } })
+  const { boxes, coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock, log: event => logs.push(event as JsonObject) })
+  boxes.set(boxId(1), [view(agent(80), parentA, [entry("seen", true)], { stopped: true })])
+  coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
+  await until(async () => sent("children").length === 2 ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  clock += 999
+  coordinator.tick()
+  await pause(20)
+  assert.deepEqual(pool.removed, [])
+  clock += 1
+  coordinator.tick()
+  await until(async () => logs.some(event => event.type === "pool_delete_failed") ? true : undefined)
+  assert.deepEqual([...pool.removed].sort(), ["climate-agency-0001", "climate-agency-0002"])
+  assert.deepEqual(logs.find(event => event.type === "pool_delete_failed"), { type: "pool_delete_failed", hostId: boxId(2), name: "climate-agency-0002", message: "pay remote delete exited with 1: not yours" })
+  coordinator.tick()
+  await until(async () => pool.removed.length === 3 ? true : undefined)
+  assert.equal(pool.removed[2], "climate-agency-0002")
+  await until(async () => logs.filter(event => event.type === "pool_delete_failed").length === 2 ? true : undefined)
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.deepEqual(sent("child-start").map(value => value.hostId), [boxId(2)])
+})
+
+test("does not delete a box that is reserved, starting, being chosen, or already being deleted", { timeout: 5000 }, async () => {
+  let clock = T0
+  const held = gate(), removing = gate()
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002"), host(boxId(3), "climate-agency-0003", [row(agent(82), "idle")])]
+  const pool = fakePool(hosts, { remove: () => removing.done })
+  const { coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock, local: (_hostId, payload) => payload.op === "child-start" ? held.done.then(() => ({ state: "accepted", childId: payload.childId! })) : undefined })
+  for (const n of [1, 2, 3]) coordinator.changed(boxId(n))
+  await until(async () => sent("children").length === 3 ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  clock += 1000
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.equal(sent("child-start")[0]!.hostId, boxId(1))
+  coordinator.tick()
+  await until(async () => pool.removed.length ? true : undefined)
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, ["climate-agency-0002"])
+  held.open()
+  await pause(50)
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, ["climate-agency-0002"])
+  removing.open()
+})
+
+test("does not delete a box that came back online before its children are re-read", { timeout: 5000 }, async () => {
+  let clock = T0, hold: ReturnType<typeof gate> | null = null
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")], pool = fakePool(hosts)
+  const { boxes, coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock, deliver: async () => { throw new RequestError("BUSY", "parent is busy") },
+    local: (hostId, payload) => payload.op === "children" && hold ? hold.done.then(() => ({ state: "children", children: structuredClone(boxes.get(hostId) ?? []) as never })) : undefined })
+  boxes.set(boxId(1), [view(agent(81), parentA, [entry("seen", true)], { stopped: true })])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("children").length ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  clock += 1000
+  hosts[1]!.state = "offline"
+  coordinator.tick()
+  await pause(20)
+  hosts[1]!.state = "online"
+  hold = gate()
+  boxes.get(boxId(1))![0]!.entries.push(entry("while away"))
+  coordinator.tick()
+  await pause(20)
+  assert.deepEqual(pool.removed, [])
+  coordinator.changed(boxId(1))
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, [])
+  hold.open()
+  await until(async () => sent("deliver").length ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, [])
+})
+
+test("keeps a box with an unreadable outbox", { timeout: 5000 }, async () => {
+  let clock = T0
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")], pool = fakePool(hosts)
+  const { coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock, local: (_hostId, payload) => payload.op === "children" ? Promise.resolve({ state: "children", children: [], unreadable: 1 }) : undefined })
+  coordinator.changed(boxId(1))
+  await until(async () => sent("children").length ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  clock += 5000
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, [])
+})
+
+test("never deletes a box whose name does not match the pool pattern", { timeout: 5000 }, async () => {
+  let clock = T0
+  const hosts = [host(devbox, "climate"), host(boxId(1), "scratch"), host(boxId(2), null), host(boxId(3), "climate-agency-12345"), host(boxId(4), "climate-agency-00g1")], pool = fakePool(hosts)
+  const { coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock })
+  for (const n of [1, 2, 3, 4]) coordinator.changed(boxId(n))
+  coordinator.changed(devbox)
+  await pause(50)
+  coordinator.tick()
+  clock += 5000
+  coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, [])
+  assert.equal(sent("children").length, 0)
+})
+
+test("starts the idle clock again after a restart", { timeout: 5000 }, async () => {
+  let clock = T0
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")], pool = fakePool(hosts)
+  const before = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock })
+  before.coordinator.changed(boxId(1))
+  await until(async () => before.sent("children").length ? true : undefined)
+  await pause(20)
+  before.coordinator.tick()
+  clock += 600
+  const after = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock })
+  after.coordinator.changed(boxId(1))
+  await until(async () => after.sent("children").length ? true : undefined)
+  await pause(20)
+  after.coordinator.tick()
+  clock += 600
+  after.coordinator.tick()
+  await pause(50)
+  assert.deepEqual(pool.removed, [])
+  clock += 400
+  after.coordinator.tick()
+  await until(async () => pool.removed.length ? true : undefined)
+  assert.deepEqual(pool.removed, ["climate-agency-0001"])
+})
+
+test("recovers an unfinished box at start and uses it before it is named", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate"), host(made(9), null)], pool = fakePool(hosts), seen: Array<Set<string>> = []
+  pool.pool.unfinished = async enrolled => { seen.push(enrolled); return [{ name: "climate-agency-ab12", hostId: made(9), hostname: "box.example" }] }
+  const { coordinator, sent } = world(hosts, { pool: pool.pool, enrolled: async () => ["climate.example", "box.example"] })
+  await until(async () => seen.length ? true : undefined)
+  assert.deepEqual(seen, [new Set(["climate.example", "box.example"])])
+  await pause(20)
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.equal(sent("child-start")[0]!.hostId, made(9))
+  assert.deepEqual(pool.created, [])
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => value.box), ["climate-agency-ab12"])
 })

@@ -43,6 +43,7 @@ import { createBox, type Box } from "../delegation/box.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
 import { DEFAULT_ROOTS } from "../delegation/checkout.js"
 import { acceptUpward, createCoordinator, type Coordinator } from "../delegation/coordinator.js"
+import { createPool, runPay, sshStatus } from "../delegation/pool.js"
 import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
 
@@ -282,6 +283,10 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator) })
     const relay = registerHostRouter({ bridge, router })
     const hosts = router
+    const listing = createRemoteListing({
+      run: () => runPayListing(),
+      onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
+    })
     remotes = createRemoteRosters({
       list: () => inventory.list(),
       wait: async (hostId, after, waitMs) => text(object(await hosts.request({ hostId, channel: "live-wait", payload: { after, waitMs } }, undefined, waitMs + 5000)).revision),
@@ -290,16 +295,15 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         if (!Array.isArray(reply.agents)) bridgeError("INVALID_HOST_REPLY")
         return { handlerGeneration: text(reply.handlerGeneration), agents: reply.agents as RosterRow[] }
       },
-      listing: createRemoteListing({
-        run: () => runPayListing(),
-        onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
-      }),
+      listing,
       forget: async hostId => { await inventory.forget(hostId); hosts.forget(hostId) },
       log: event => events.append(event),
       onChange: hostId => coordinator?.changed(hostId),
     })
     const remoteHosts = remotes
-    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply) })
+    const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
+    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
+      pool, enrolled: async () => (await inventory.list()).map(value => value.hostname), log: event => events.append(event) })
     delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop: () => remoteHosts.hosts().length > 0, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
     coordinatorTimer = setInterval(() => { try { delegation.tick() } catch {} }, 60000)
     coordinatorTimer.unref()
