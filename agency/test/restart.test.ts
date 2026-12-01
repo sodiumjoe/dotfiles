@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { rm, writeFile } from "node:fs/promises"
+import { lstat, rm, writeFile } from "node:fs/promises"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
@@ -151,6 +151,18 @@ test("a Handler record left by a crash whose PID now belongs to another process 
   const after = await f.handler()
   assert.notEqual(after.generation, before.generation)
   assert.equal(after.phase, "ready")
+  await f.verifyZeroSurvivors()
+})
+
+test("a start after a lost record fails and leaves the serving Handler's sockets", async t => {
+  const f = await liveHandlerFixture(t), before = await f.handler(), recordPath = join(f.paths.runtimeRoot, "handler.json")
+  await rm(recordPath)
+  await assert.rejects(f.restart())
+  await assert.rejects(f.restart(), error => /a Handler is serving handler\.sock without a matching record/.test(String(((error as Error).cause as Error | undefined)?.message)))
+  for (const name of ["handler.sock", "acp.sock", "bridge.sock"]) assert.ok((await lstat(join(f.paths.runtimeRoot, name))).isSocket(), name)
+  const reply = await f.call({ protocol: PROTOCOL, requestId: randomUUID(), handlerGeneration: before.generation, op: "status" })
+  assert.equal(reply.ok, true)
+  await writeHandlerRecord(recordPath, before)
   await f.verifyZeroSurvivors()
 })
 

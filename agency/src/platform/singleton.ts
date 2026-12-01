@@ -293,6 +293,11 @@ async function waitForExisting(root: string, adapter: PlatformAdapter, deadline:
   }
 }
 
+async function refuseServedSocket(root: string): Promise<void> {
+  const serving = await socketAccepts(join(root, "handler.sock"), 500).then(() => true, () => false)
+  if (serving) throw new Error("a Handler is serving handler.sock without a matching record")
+}
+
 export function productionHandlerCommand(): HandlerCommand { return { file: process.execPath, args: [fileURLToPath(new URL("../main.js", import.meta.url)), "internal-handler"] } }
 
 export async function startOrConnect(options: StartOrConnectOptions, dependencies: StartupDependencies = {}): Promise<HandlerInspection> {
@@ -308,11 +313,13 @@ export async function startOrConnect(options: StartOrConnectOptions, dependencie
       const settled = await waitForExisting(options.root, options.adapter, deadline)
       if (settled.disposition === "ambiguous") throw new Error("Handler identity became ambiguous; startup is unavailable: " + JSON.stringify(settled.diagnostic))
       if (settled.disposition === "live") return settled
+      await refuseServedSocket(options.root)
       await unlinkStalePrivateSocket(options.root, "handler.sock", settled)
       await unlinkStalePrivateSocket(options.root, "attachment.sock", settled)
       await unlinkStalePrivateSocket(options.root, "acp.sock", settled)
       await unlinkStalePrivateSocket(options.root, "bridge.sock", settled)
     } else if (existing?.disposition === "stale") {
+      await refuseServedSocket(options.root)
       await unlinkStalePrivateSocket(options.root, "handler.sock", existing)
       await unlinkStalePrivateSocket(options.root, "attachment.sock", existing)
       await unlinkStalePrivateSocket(options.root, "acp.sock", existing)
