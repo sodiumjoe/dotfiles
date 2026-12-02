@@ -87,3 +87,63 @@ test("a turn longer than the conversation buffer keeps all its text", async t =>
   assert.deepEqual(value.entries.map(entry => entry.text), ["p0p1p2p3p4p5p6p7p8p9"])
   recorder.close()
 })
+
+test("a turn already running when the recorder attaches is recorded", async t => {
+  const { outbox, conversation, record } = await setup(t)
+  conversation.append({ kind: "submitted", submissionId: submission, text: "task" })
+  conversation.append({ kind: "turn", submissionId: submission, state: "running", stopReason: null, failure: null })
+  conversation.append(chunk("Let me check.")); conversation.append(tool()); conversation.append(chunk("Found"))
+  const recorder = record(submission)
+  await until(async () => (await outbox.read(child))?.open === submission ? true : undefined)
+  conversation.append(chunk(" it."))
+  conversation.append({ kind: "turn", submissionId: submission, state: "completed", stopReason: "end_turn", failure: null })
+  const value = await until(async () => { const current = await outbox.read(child); return current?.entries.length ? current : undefined })
+  assert.deepEqual(value.entries.map(entry => [entry.submissionId, entry.state, entry.text]), [[submission, "answer", "Found it."]])
+  recorder.close()
+})
+
+test("a running turn whose start was not retained is recorded with the note", async t => {
+  const { outbox, conversation, record } = await setup(t, { events: 4 })
+  conversation.append({ kind: "submitted", submissionId: submission, text: "task" })
+  for (let n = 0; n < 6; n++) conversation.append(chunk("p" + n))
+  const recorder = record(submission)
+  conversation.append(chunk("x"))
+  conversation.append({ kind: "turn", submissionId: submission, state: "completed", stopReason: "end_turn", failure: null })
+  const value = await until(async () => { const current = await outbox.read(child); return current?.entries.length ? current : undefined })
+  assert.deepEqual(value.entries.map(entry => entry.text), ["(the start of this answer was not retained)\n\np2p3p4p5x"])
+  const second = "00000000-0000-4000-8000-000000000006"
+  conversation.append({ kind: "submitted", submissionId: second, text: "more" })
+  for (let n = 0; n < 6; n++) conversation.append(chunk("q" + n))
+  recorder.close()
+  const next = record(second)
+  conversation.append(tool()); conversation.append(chunk("done"))
+  conversation.append({ kind: "turn", submissionId: second, state: "completed", stopReason: "end_turn", failure: null })
+  const later = await until(async () => { const current = await outbox.read(child); return current?.entries.length === 2 ? current : undefined })
+  assert.equal(later.entries[1]!.text, "done")
+  next.close()
+})
+
+test("replayed updates do not add text", async t => {
+  const { outbox, conversation, record } = await setup(t)
+  const replayed = (text: string) => ({ ...chunk(text), replay: true })
+  conversation.append({ kind: "submitted", submissionId: submission, text: "task" })
+  conversation.append(replayed("old"))
+  const recorder = record(submission)
+  conversation.append(replayed("older")); conversation.append(chunk("new"))
+  conversation.append({ kind: "turn", submissionId: submission, state: "completed", stopReason: "end_turn", failure: null })
+  const value = await until(async () => { const current = await outbox.read(child); return current?.entries.length ? current : undefined })
+  assert.deepEqual(value.entries.map(entry => entry.text), ["new"])
+  recorder.close()
+})
+
+test("a failed outbox write is logged", async t => {
+  const { outbox, conversation } = await setup(t)
+  const logged: Array<Record<string, unknown>> = []
+  const broken = { ...outbox, update: async () => { throw new Error("disk full") }, append: async () => { throw new Error("disk full") } }
+  const recorder = recordTurns({ childId: child, conversation, outbox: broken, running: () => null, changed: () => undefined, log: event => { logged.push(event) } })
+  conversation.append({ kind: "submitted", submissionId: submission, text: "task" })
+  conversation.append({ kind: "turn", submissionId: submission, state: "completed", stopReason: "end_turn", failure: null })
+  await until(async () => logged.length >= 2 ? true : undefined)
+  assert.deepEqual(logged, [{ type: "outbox_write_failed", childId: child, message: "disk full" }, { type: "outbox_write_failed", childId: child, message: "disk full" }])
+  recorder.close()
+})

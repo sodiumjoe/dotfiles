@@ -7,12 +7,13 @@ import { join } from "node:path"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { fixtureBridgeSpawner } from "./fixtures/fixture-bridge.js"
-import { until } from "./control-support.js"
+import { delay, until } from "./control-support.js"
 import { liveHandlerFixture } from "./live-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { normalizeRemote } from "../src/delegation/checkout.js"
 import { createBox } from "../src/delegation/box.js"
-import { createOutboxStore, type Outbox } from "../src/delegation/outbox.js"
+import { createOutboxStore, type Outbox, type OutboxStore } from "../src/delegation/outbox.js"
+import { createConversation } from "../src/agent/conversation.js"
 import { unwrapReply } from "../src/delegation/reply.js"
 import { RequestError } from "../src/live/errors.js"
 
@@ -239,7 +240,7 @@ test("a path that leaves the checkout through a symlink is refused after the che
 })
 
 test("a follow-up is refused while another submission to the same child is still being accepted", { timeout: 5000 }, async () => {
-  const childId = randomUUID(), agent = { agentId: childId, phase: "ready", tuple: { providerGeneration: "g" }, running: new Set<string>(), conversation: { observe: () => ({ close() {} }) } }
+  const childId = randomUUID(), agent = { agentId: childId, phase: "ready", tuple: { providerGeneration: "g" }, running: new Set<string>(), conversation: { observe: () => ({ snapshot: { events: [], currentTurn: null }, close() {} }) } }
   let release!: () => void, submitted = 0
   const gate = new Promise<void>(resolve => { release = resolve })
   const stored = { stopped: false, open: null, entries: [] }
@@ -268,4 +269,127 @@ test("a start is refused with BUSY while the outbox has an unreadable file", { t
   assert.equal(await outbox.read(childId), null)
   assert.equal(launched, 0)
   assert.equal((await outbox.list()).unreadable, 1)
+})
+
+test("a recorder is reattached to a child after a Handler handoff", { timeout: 90000 }, async t => {
+  const { f, children, start, answered, reconnect } = await box(t), childId = randomUUID()
+  await start(childId)
+  await answered(1)
+  await until(async () => (await children())[0]?.live?.activity === "idle" ? true : undefined, 15000)
+  assert.equal((await f.handoff()).ok, true)
+  await f.restart()
+  await reconnect()
+  assert.deepEqual((await f.settledHandoff()).failed, [])
+  await until(async () => (await children())[0]?.live?.activity === "idle" ? true : undefined, 15000)
+  await f.prompt(childId, "later")
+  const child = await answered(2)
+  assert.deepEqual(child.entries.map(entry => [entry.state, entry.text]), [["answer", "answer:do the work"], ["answer", "answer:later"]])
+  assert.equal(child.stopped, false)
+  await f.verifyZeroSurvivors()
+})
+
+const parent = { hostId: "laptop", agentId: randomUUID() }
+type FakeAgent = { agentId: string; phase: string; tuple: { agentId: string; handlerGeneration: string; providerGeneration: string }; running: Set<string>; conversation: ReturnType<typeof createConversation> }
+const fakeAgent = (agentId: string): FakeAgent => {
+  const tuple = { agentId, handlerGeneration: randomUUID(), providerGeneration: randomUUID() }
+  return { agentId, phase: "ready", tuple, running: new Set(), conversation: createConversation(tuple) }
+}
+async function fake(t: import("node:test").TestContext, options: { roots?: string[]; wrap?(store: OutboxStore, scanned: (count?: number) => Promise<void>): OutboxStore; launch?(agentId: string): FakeAgent; submit?(): Promise<void> } = {}) {
+  const root = await mkdtemp(join(tmpdir(), "agency-box-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const store = createOutboxStore(root), past = createOutboxStore(root, () => new Date(Date.now() - 60000))
+  const agents: FakeAgent[] = [], state = { pending: [] as string[], scans: 0 }
+  const scanned = async (count = 3) => { const target = state.scans + count; await until(async () => state.scans >= target ? true : undefined) }
+  const core = {
+    liveAgents: () => agents,
+    liveRows: () => agents.map(agent => ({ agentId: agent.agentId, live: { activity: "idle" } })),
+    handoffStatus: () => state.pending.length ? { fromGeneration: "older", agents: state.pending, pending: state.pending, failed: [] } : null,
+    changed: async () => { state.scans++; await delay(10); return String(state.scans) },
+    launch: async (request: { agentId: string }) => { const agent = (options.launch ?? fakeAgent)(request.agentId); agents.push(agent); return { ready: Promise.resolve(agent) } },
+    stop: async (agentId: string) => { agents.splice(0, agents.length, ...agents.filter(agent => agent.agentId !== agentId)); await scanned() },
+    submitAcp: async () => { await options.submit?.() },
+  }
+  const instance = createBox({ core: core as never, outbox: options.wrap ? options.wrap(store, scanned) : store, roots: options.roots ?? [], environment: () => ({}) as never, changed: () => undefined })
+  const watching = () => { const stop = instance.watch(); t.after(stop) }
+  const request = (childId: string, extra: Record<string, unknown> = {}) => ({ childId, parent, depth: 0, task: "do the work", ref: "master", remote: "example.com/none", path: ".", ...extra })
+  const settled = (childId: string) => until(async () => { const value = await store.read(childId); return value?.stopped ? value : undefined })
+  return { store, past, agents, state, scanned, instance, watching, request, settled }
+}
+const summary = (value: Outbox) => value.entries.map(entry => [entry.state, entry.failure, entry.text])
+
+test("a child left without an agent after an aborted handoff is marked exited", { timeout: 10000 }, async t => {
+  const { store, instance, watching, settled } = await fake(t), childId = randomUUID()
+  await store.create({ childId, parent, depth: 0, ref: "master" })
+  watching()
+  await instance.sweep()
+  assert.deepEqual(summary(await settled(childId)), [["failed", "EXITED", "the child agent exited"]])
+})
+
+test("an idle live child is not marked exited by the scan", { timeout: 10000 }, async t => {
+  const { store, agents, instance, watching, scanned } = await fake(t), childId = randomUUID()
+  agents.push(fakeAgent(childId))
+  await store.create({ childId, parent, depth: 0, ref: "master" })
+  watching()
+  await instance.sweep()
+  await scanned(5)
+  await store.flushed()
+  const value = await store.read(childId)
+  assert.equal(value?.stopped, false)
+  assert.deepEqual(value?.entries, [])
+})
+
+test("a start racing a scan is not marked exited", { timeout: 10000 }, async t => {
+  const { instance, watching, request, settled } = await fake(t, { wrap: (store, scanned) => ({ ...store, create: async value => { const created = await store.create(value); await scanned(); return created } }) }), childId = randomUUID()
+  watching()
+  await instance.sweep()
+  await instance.start(request(childId))
+  const value = await settled(childId)
+  assert.deepEqual(value.entries.map(entry => entry.failure), ["START_FAILED"])
+  assert.match(value.entries[0]!.text, /no checkout/)
+})
+
+test("no child is marked exited before the startup sweep finishes", { timeout: 10000 }, async t => {
+  const { store, state, instance, watching, scanned, settled } = await fake(t), childId = randomUUID()
+  state.pending = [randomUUID()]
+  await store.create({ childId, parent, depth: 0, ref: "master" })
+  watching()
+  const sweeping = instance.sweep()
+  await scanned(5)
+  await store.flushed()
+  assert.equal((await store.read(childId))?.stopped, false)
+  state.pending = []
+  await sweeping
+  assert.deepEqual(summary(await settled(childId)), [["failed", "EXITED", "the child agent exited"]])
+})
+
+test("a start that fails after the agent is ready leaves one failure entry", { timeout: 30000 }, async t => {
+  const repo = await repos(t)
+  const { instance, watching, request, settled } = await fake(t, { roots: [join(repo.root, "src", "*")], submit: async () => { throw new Error("prompt refused") } }), childId = randomUUID()
+  watching()
+  await instance.sweep()
+  await instance.start(request(childId, { remote: normalizeRemote(repo.origin), ref: "feature" }))
+  const value = await settled(childId)
+  await delay(100)
+  assert.deepEqual(summary((await instance.children()).children.find(item => item.childId === childId)!), [["failed", "START_FAILED", "prompt refused"]])
+  assert.equal(value.entries.length, 1)
+})
+
+test("the sweep records START_FAILED for an outbox without entries", { timeout: 10000 }, async t => {
+  const { store, past, instance, settled } = await fake(t), childId = randomUUID()
+  await past.create({ childId, parent, depth: 0, ref: "master" })
+  await instance.sweep()
+  assert.deepEqual(summary(await settled(childId)), [["failed", "START_FAILED", "the box's Handler restarted before the child started"]])
+  assert.equal((await store.read(childId))?.open, null)
+})
+
+test("a repeated start for the same child is accepted once", { timeout: 10000 }, async t => {
+  let created = 0
+  const { instance, request, settled } = await fake(t, { wrap: store => ({ ...store, create: value => { created++; return store.create(value) } }) }), childId = randomUUID()
+  await instance.sweep()
+  assert.deepEqual(await instance.start(request(childId)), { state: "accepted", childId })
+  await settled(childId)
+  assert.deepEqual(await instance.start(request(childId)), { state: "accepted", childId })
+  await delay(100)
+  assert.equal(created, 1)
+  assert.equal((await settled(childId)).entries.length, 1)
 })

@@ -23,14 +23,14 @@ export type Box = {
   flushed(): Promise<void>
 }
 
-export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: string[]; environment(): LaunchEnvironment; changed(): void; stopping?(): boolean }): Box {
+export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: string[]; environment(): LaunchEnvironment; changed(): void; stopping?(): boolean; log?(event: { type: string } & Record<string, unknown>): void }): Box {
   const { core, outbox } = input, recorders = new Map<string, { childId: string; close(): void }>(), unclaimed = new Set<string>(), reading = new Set<string>(), submitting = new Set<string>()
   const bornAt = Date.now()
-  let reserving = false, stopped = false
+  let reserving = false, stopped = false, swept = false, listing = false
   const attach = (agent: LiveAgent): void => {
     const generation = agent.tuple.providerGeneration
     if (recorders.has(generation)) return
-    const recorder = recordTurns({ childId: agent.agentId, conversation: agent.conversation, outbox, running: () => agent.running.size ? [...agent.running].at(-1)! : null, changed: input.changed })
+    const recorder = recordTurns({ childId: agent.agentId, conversation: agent.conversation, outbox, running: () => agent.running.size ? [...agent.running].at(-1)! : null, changed: input.changed, ...(input.log ? { log: input.log } : {}) })
     recorders.set(generation, { childId: agent.agentId, close: () => recorder.close() })
   }
   const live = (childId: string): LiveAgent | undefined => core.liveAgents().find(agent => agent.agentId === childId && agent.phase === "ready")
@@ -41,7 +41,6 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
   }
   const run = async (request: ChildStart): Promise<void> => {
     let stashed = false, launched = false
-    submitting.add(request.childId)
     const closed = async (): Promise<boolean> => (await outbox.read(request.childId))?.stopped !== false
     try {
       const dir = await findCheckout(request.remote, input.roots ?? DEFAULT_ROOTS)
@@ -81,7 +80,7 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
       if (present.has(key)) continue
       recorders.delete(key)
       recorder.close()
-      if (!stopped && !input.stopping?.() && !core.liveAgents().some(agent => agent.agentId === recorder.childId)) void exited(recorder.childId).catch(() => undefined)
+      if (!stopped && !input.stopping?.() && !submitting.has(recorder.childId) && !core.liveAgents().some(agent => agent.agentId === recorder.childId)) void exited(recorder.childId).catch(() => undefined)
     }
     for (const key of [...unclaimed]) if (!present.has(key)) unclaimed.delete(key)
     for (const agent of core.liveAgents()) {
@@ -90,6 +89,12 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
       reading.add(generation)
       void outbox.read(agent.agentId).then(value => { if (!value) unclaimed.add(generation); else if (!stopped && agent.phase === "ready") attach(agent) }).catch(() => undefined).finally(() => reading.delete(generation))
     }
+    if (!swept || listing || stopped || input.stopping?.()) return
+    listing = true
+    void outbox.list().then(({ outboxes }) => {
+      if (stopped || input.stopping?.()) return
+      for (const value of outboxes) if (!value.stopped && !submitting.has(value.childId) && !core.liveAgents().some(agent => agent.agentId === value.childId)) void exited(value.childId).catch(() => undefined)
+    }).catch(() => undefined).finally(() => { listing = false })
   }
   return {
     async start(request) {
@@ -99,7 +104,8 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
         if (await outbox.read(request.childId)) return { state: "accepted", childId: request.childId }
         const listed = await outbox.list()
         if (listed.unreadable || listed.outboxes.some(value => !value.stopped)) throw new RequestError("BUSY", "this box is already running a child")
-        await outbox.create({ childId: request.childId, parent: request.parent, depth: request.depth, ref: request.ref })
+        submitting.add(request.childId)
+        await outbox.create({ childId: request.childId, parent: request.parent, depth: request.depth, ref: request.ref }).catch(error => { submitting.delete(request.childId); throw error })
       } finally { reserving = false }
       input.changed()
       void run(request)
@@ -159,6 +165,7 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
         else if (!value.entries.length) await outbox.append(value.childId, { submissionId: randomUUID(), state: "failed", stopReason: null, failure: "START_FAILED", text: "the box's Handler restarted before the child started" })
         await outbox.update(value.childId, current => { current.stopped = true })
       }
+      swept = true
       input.changed()
     },
     flushed: () => outbox.flushed(),
