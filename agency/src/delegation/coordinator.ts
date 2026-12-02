@@ -1,6 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { hash, id, keys, object, providerId, text, type ProviderId } from "../config/validate.js"
 import type { JsonObject } from "../agent/session-config.js"
+import type { RosterRow } from "../live/roster.js"
 import type { RemoteHost } from "../hosts/remote-rosters.js"
 import { RequestError } from "../live/errors.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
@@ -70,10 +71,15 @@ export async function acceptUpward(payload: unknown, sourceHostId: string, coord
   } catch (error) { return liveErrorReply({ requestId }, error) }
 }
 
-export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+export function parentActivity(parent: { hostId: string; agentId: string }, localHostId: string, localRows: RosterRow[], hosts: RemoteHost[]): string | null {
+  const rows = parent.hostId === localHostId ? localRows : hosts.find(value => value.hostId === parent.hostId)?.agents
+  return rows?.find(value => value.agentId === parent.agentId)?.live?.activity ?? null
+}
+
+export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
   const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS, readyMs = input.readyMs ?? READY_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
-  const queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
+  const marked = new Map<string, Set<string>>(), queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
   const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
   const seen = new Map<string, boolean>(), epoch = new Map<string, number>(), fresh = new Map<string, number | undefined>(), idleSince = new Map<string, number>()
   let recoveredAt = now()
@@ -127,6 +133,9 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
   }
   async function mark(boxId: string, childId: string, submissionIds: string[]): Promise<void> {
     await input.request(boxId, { op: "child-mark", childId, submissionIds })
+    const kept = marked.get(childId) ?? new Set<string>()
+    for (const id of submissionIds) kept.add(id)
+    marked.set(childId, kept)
     const latest = current(boxId, childId)
     if (!latest) return
     for (const entry of latest.entries) if (submissionIds.includes(entry.submissionId)) entry.delivered = true
@@ -140,7 +149,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     input.log?.({ type: "child_orphaned", childId, parentAgentId: view.parent.agentId, parentHostId: view.parent.hostId, boxId })
     await input.request(boxId, { op: "child-stop", childId }).catch(() => { latest.stopped = false })
   }
-  const queueOutbox = (boxId: string, view: ChildView): void => { if (view.entries.some(entry => !entry.delivered)) enqueue(view.parent, boxId + ":" + view.childId, () => deliverOutbox(boxId, view.childId)) }
+  const queueOutbox = (boxId: string, view: ChildView): void => { if (view.entries.some(entry => !entry.delivered) && (input.activity?.(view.parent) ?? "idle") === "idle") enqueue(view.parent, boxId + ":" + view.childId, () => deliverOutbox(boxId, view.childId)) }
   const drop = (failure: Failure): void => { const index = failures.indexOf(failure); if (index >= 0) failures.splice(index, 1) }
   const queueFailure = (failure: Failure): void => {
     if (now() - failure.at > FAILURE_MS) { drop(failure); return }
@@ -172,11 +181,12 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           if (!Array.isArray(reply.children)) throw new RequestError("FAILED", "invalid children reply")
           if (!host(hostId)) return
           const ids = new Set(reply.children.map(value => record(value) && typeof value.childId === "string" ? value.childId : null).filter((value): value is string => value !== null))
-          for (const childId of listed.get(hostId) ?? []) if (!ids.has(childId)) parents.delete(childId)
+          for (const childId of listed.get(hostId) ?? []) if (!ids.has(childId)) { parents.delete(childId); marked.delete(childId) }
           listed.set(hostId, ids)
           const checked = reply.children.map(childView), views = checked.filter((view): view is ChildView => view !== null && pinned(view))
           if (checked.includes(null) || (reply.unreadable !== undefined && reply.unreadable !== 0)) { if (!unreadable.has(hostId)) input.log?.({ type: "pool_box_unreadable", hostId, name: boxName(hostId) }); unreadable.add(hostId) } else unreadable.delete(hostId)
           stale.delete(hostId)
+          for (const view of views) { const kept = marked.get(view.childId); if (kept) for (const entry of view.entries) if (kept.has(entry.submissionId)) entry.delivered = true }
           cache.set(hostId, views)
           fresh.set(hostId, at)
           for (const view of views) queueOutbox(hostId, view)
@@ -281,7 +291,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     const known = new Set(input.hosts().map(value => value.hostId))
     for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting])) {
       if (known.has(hostId)) continue
-      for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) parents.delete(childId)
+      for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) { parents.delete(childId); marked.delete(childId) }
       cache.delete(hostId); listed.delete(hostId); unreadable.delete(hostId); stale.delete(hostId)
       seen.delete(hostId); epoch.delete(hostId); fresh.delete(hostId); idleSince.delete(hostId)
       if (deleting.delete(hostId)) named.delete(hostId)

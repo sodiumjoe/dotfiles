@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { until } from "./control-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
-import { acceptUpward, createCoordinator, type DelegateRequest } from "../src/delegation/coordinator.js"
+import { acceptUpward, createCoordinator, parentActivity, type DelegateRequest } from "../src/delegation/coordinator.js"
 import { UnreadyBox, type Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
 import type { OutboxEntry, ParentLink } from "../src/delegation/outbox.js"
@@ -26,7 +26,7 @@ const entry = (text: string, delivered = false): OutboxEntry => ({ submissionId:
 const view = (childId: string, parent: ParentLink, entries: OutboxEntry[] = [], extra: Partial<ChildView> = {}): ChildView => ({ version: 1, childId, parent, depth: 1, ref: "master", createdAt: "2026-11-19T00:00:00.000Z", open: null, stopped: false, dropped: 0, entries, live: null, title: null, moved: false, ...extra })
 const start = (parent: ParentLink) => ({ op: "start" as const, parent, parentName: "", depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: "." })
 
-function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]> } = {}) {
+function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null } = {}) {
   const boxes = new Map<string, ChildView[]>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
@@ -43,7 +43,7 @@ function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Pr
     if (payload.op === "deliver") return options.deliver ? options.deliver(payload) : { state: "delivered" }
     throw new Error("unexpected " + String(payload.op))
   }
-  const coordinator = createCoordinator({ hostId: own, hosts: () => structuredClone(hosts), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), request: async (hostId, payload) => {
+  const coordinator = createCoordinator({ hostId: own, hosts: () => structuredClone(hosts), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), request: async (hostId, payload) => {
     calls.push({ hostId, payload: structuredClone(payload) })
     return options.local?.(hostId, payload) ?? answer(hostId, payload)
   } })
@@ -200,6 +200,68 @@ test("an answer for a parent that is gone is marked delivered and its child is s
   await pause(50)
   assert.equal(sent("deliver").length, 1)
   assert.equal(sent("child-stop").length, 1)
+})
+
+test("parentActivity reads laptop rows and remote host rows", () => {
+  const laptop = { hostId: own, agentId: agent(3) }, rows = [row(laptop.agentId, "working"), { ...row(agent(4), "idle"), live: null }]
+  const hosts = [host(devbox, "climate", [row(parentA.agentId, "idle")])]
+  assert.equal(parentActivity(laptop, own, rows, hosts), "working")
+  assert.equal(parentActivity({ hostId: own, agentId: agent(4) }, own, rows, hosts), null)
+  assert.equal(parentActivity({ hostId: own, agentId: agent(5) }, own, rows, hosts), null)
+  assert.equal(parentActivity(parentA, own, rows, hosts), "idle")
+  assert.equal(parentActivity(parentB, own, rows, hosts), null)
+  assert.equal(parentActivity({ hostId: boxId(9), agentId: agent(1) }, own, rows, hosts), null)
+})
+
+test("an answer is not delivered while its parent is working and is delivered once it is idle", async () => {
+  const child = agent(10), first = entry("one")
+  let activity: string | null = "working"
+  const { boxes, coordinator, sent } = world([host(devbox, "climate"), host(boxId(2), "climate-agency-0002")], { activity: () => activity })
+  boxes.set(boxId(2), [view(child, parentA, [first])])
+  coordinator.changed(boxId(2))
+  await pause(50)
+  coordinator.changed(devbox)
+  await pause(50)
+  assert.equal(sent("deliver").length, 0)
+  activity = "idle"
+  coordinator.changed(devbox)
+  await until(async () => sent("child-mark").length ? true : undefined)
+  assert.equal(sent("deliver").length, 1)
+})
+
+test("a read that overlaps a mark does not deliver an answer twice", async () => {
+  const child = agent(10), first = entry("one")
+  let hold = false, release: () => void = () => undefined, finish: () => void = () => undefined
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  const { boxes, coordinator, sent } = world([host(devbox, "climate"), host(boxId(2), "climate-agency-0002")], {
+    deliver: async () => { await gate; return { state: "delivered" } },
+    local: (hostId, payload) => {
+      if (hostId !== boxId(2) || payload.op !== "children" || !hold) return undefined
+      hold = false
+      const snapshot = structuredClone(boxes.get(boxId(2))!)
+      return new Promise(resolve => { release = () => resolve({ state: "children", children: snapshot as never }) })
+    } })
+  boxes.set(boxId(2), [view(child, parentA, [first])])
+  coordinator.changed(boxId(2))
+  await until(async () => sent("deliver").length ? true : undefined)
+  hold = true
+  coordinator.changed(boxId(2))
+  await until(async () => sent("children").length === 2 ? true : undefined)
+  finish()
+  await until(async () => sent("child-mark").length ? true : undefined)
+  release()
+  await pause(50)
+  coordinator.changed(devbox)
+  await pause(50)
+  assert.equal(sent("deliver").length, 1)
+})
+
+test("an answer for a parent with unknown activity is still attempted", async () => {
+  const { boxes, coordinator, sent } = world([host(devbox, "climate"), host(boxId(2), "climate-agency-0002")], { activity: () => null })
+  boxes.set(boxId(2), [view(agent(10), parentA, [entry("one")])])
+  coordinator.changed(boxId(2))
+  await until(async () => sent("child-mark").length ? true : undefined)
+  assert.equal(sent("deliver").length, 1)
 })
 
 test("a child's parent is pinned when it starts or is first seen, and a box reply that changes it is not delivered", async () => {

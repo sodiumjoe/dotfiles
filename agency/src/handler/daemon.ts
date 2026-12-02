@@ -43,7 +43,7 @@ import { createOutboxStore } from "../delegation/outbox.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
 import { DEFAULT_ROOTS } from "../delegation/checkout.js"
-import { acceptUpward, createCoordinator, type Coordinator } from "../delegation/coordinator.js"
+import { acceptUpward, createCoordinator, parentActivity, type Coordinator } from "../delegation/coordinator.js"
 import { createPool, runPay, sshStatus } from "../delegation/pool.js"
 import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
@@ -306,7 +306,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     })
     const remoteHosts = remotes
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
-    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
+    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()), request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
       pool, enrolled: async () => (await inventory.list()).map(value => value.hostname), log: event => events.append(event) })
     delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop: () => remoteHosts.hosts().length > 0, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
     coordinatorTimer = setInterval(() => { try { delegation.tick() } catch {} }, 60000)
