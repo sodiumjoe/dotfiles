@@ -302,7 +302,7 @@ const fakeAgent = (agentId: string): FakeAgent => {
   const tuple = { agentId, handlerGeneration: randomUUID(), providerGeneration: randomUUID() }
   return { agentId, phase: "ready", tuple, running: new Set(), conversation: createConversation(tuple) }
 }
-async function fake(t: import("node:test").TestContext, options: { roots?: string[]; wrap?(store: OutboxStore, scanned: (count?: number) => Promise<void>): OutboxStore; launch?(agentId: string): FakeAgent; submit?(): Promise<void> } = {}) {
+async function fake(t: import("node:test").TestContext, options: { roots?: string[]; wrap?(store: OutboxStore, scanned: (count?: number) => Promise<void>): OutboxStore; launch?(agentId: string): FakeAgent; submit?(): Promise<void>; log?(event: { type: string } & Record<string, unknown>): void } = {}) {
   const root = await mkdtemp(join(tmpdir(), "agency-box-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = createOutboxStore(root), past = createOutboxStore(root, () => new Date(Date.now() - 60000))
@@ -317,7 +317,7 @@ async function fake(t: import("node:test").TestContext, options: { roots?: strin
     stop: async (agentId: string) => { agents.splice(0, agents.length, ...agents.filter(agent => agent.agentId !== agentId)); await scanned() },
     submitAcp: async () => { await options.submit?.() },
   }
-  const instance = createBox({ core: core as never, outbox: options.wrap ? options.wrap(store, scanned) : store, roots: options.roots ?? [], environment: () => ({}) as never, changed: () => undefined })
+  const instance = createBox({ core: core as never, outbox: options.wrap ? options.wrap(store, scanned) : store, roots: options.roots ?? [], environment: () => ({}) as never, changed: () => undefined, ...(options.log ? { log: options.log } : {}) })
   const watching = () => { const stop = instance.watch(); t.after(stop) }
   const request = (childId: string, extra: Record<string, unknown> = {}) => ({ childId, parent, depth: 0, task: "do the work", ref: "master", remote: "example.com/none", path: ".", ...extra })
   const settled = (childId: string) => until(async () => { const value = await store.read(childId); return value?.stopped ? value : undefined })
@@ -367,6 +367,18 @@ test("no child is marked exited before the startup sweep finishes", { timeout: 1
   assert.equal((await store.read(childId))?.stopped, false)
   state.pending = []
   await sweeping
+  assert.deepEqual(summary(await settled(childId)), [["failed", "EXITED", "the child agent exited"]])
+})
+
+test("a failed outbox write in the sweep still enables the exited scan and is logged", { timeout: 10000 }, async t => {
+  const events: Array<{ type: string } & Record<string, unknown>> = []
+  let failed = false
+  const { past, instance, watching, settled } = await fake(t, { log: event => { events.push(event) }, wrap: store => ({ ...store, append: async (...args) => { if (!failed) { failed = true; throw new Error("disk full") } return store.append(...args) } }) }), childId = randomUUID()
+  await past.create({ childId, parent, depth: 0, ref: "master" })
+  watching()
+  await instance.sweep()
+  assert.equal(failed, true)
+  assert.deepEqual(events.map(event => [event.type, event.message]), [["child_sweep_failed", "Error: disk full"]])
   assert.deepEqual(summary(await settled(childId)), [["failed", "EXITED", "the child agent exited"]])
 })
 

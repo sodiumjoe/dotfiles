@@ -14,6 +14,6 @@ export async function deliverToParent(core: LiveCore, request: { parentAgentId: 
   const submissionId = childSubmissionId(request.childId, request.submissionId)
   if (agent.turns?.inspect(submissionId)) return { state: "delivered" }
   if (core.liveRows().find(value => value.agentId === request.parentAgentId)?.live?.activity !== "idle") throw new RequestError("BUSY", "parent agent " + request.parentAgentId + " is busy")
-  await core.submitAcp(agent.tuple, { submissionId, prompt: [{ type: "text", text: request.label.toWellFormed() + "\n\n" + request.text.toWellFormed() }] })
+  await core.submitAcp(agent.tuple, { submissionId, prompt: [{ type: "text", text: request.label + "\n\n" + request.text.toWellFormed() }] })
   return { state: "delivered" }
 }

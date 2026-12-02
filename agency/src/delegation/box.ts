@@ -159,14 +159,19 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
         if (!status || !status.pending.length) break
         await new Promise(resolve => setTimeout(resolve, 100))
       }
-      for (const value of (await outbox.list()).outboxes) {
-        if (value.stopped || Date.parse(value.createdAt) >= bornAt || core.liveAgents().some(agent => agent.agentId === value.childId)) continue
-        if (value.open) await outbox.append(value.childId, { submissionId: value.open, state: "interrupted", stopReason: null, failure: null, text: "" })
-        else if (!value.entries.length) await outbox.append(value.childId, { submissionId: randomUUID(), state: "failed", stopReason: null, failure: "START_FAILED", text: "the box's Handler restarted before the child started" })
-        await outbox.update(value.childId, current => { current.stopped = true })
+      try {
+        for (const value of (await outbox.list()).outboxes) {
+          if (value.stopped || Date.parse(value.createdAt) >= bornAt || core.liveAgents().some(agent => agent.agentId === value.childId)) continue
+          if (value.open) await outbox.append(value.childId, { submissionId: value.open, state: "interrupted", stopReason: null, failure: null, text: "" })
+          else if (!value.entries.length) await outbox.append(value.childId, { submissionId: randomUUID(), state: "failed", stopReason: null, failure: "START_FAILED", text: "the box's Handler restarted before the child started" })
+          await outbox.update(value.childId, current => { current.stopped = true })
+        }
+      } catch (error) {
+        input.log?.({ type: "child_sweep_failed", message: String(error).slice(0, 512) })
+      } finally {
+        swept = true
+        input.changed()
       }
-      swept = true
-      input.changed()
     },
     flushed: () => outbox.flushed(),
   }
