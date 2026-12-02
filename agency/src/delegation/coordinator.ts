@@ -117,15 +117,28 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     const name = boxName(boxId), done: string[] = []
     for (const entry of view.entries.filter(value => !value.delivered)) {
       const note = !done.length && view.dropped > 0 ? " · " + view.dropped + " earlier answers were dropped" : ""
-      try { await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId, submissionId: entry.submissionId, label: label(childId, name, entry.state, note), text: entry.text }) } catch { break }
+      let reply: JsonObject
+      try { reply = await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId, submissionId: entry.submissionId, label: label(childId, name, entry.state, note), text: entry.text }) } catch { break }
+      if (reply.state === "gone") { await orphan(boxId, view); return }
       done.push(entry.submissionId)
     }
     if (!done.length) return
-    await input.request(boxId, { op: "child-mark", childId, submissionIds: done })
+    await mark(boxId, childId, done)
+  }
+  async function mark(boxId: string, childId: string, submissionIds: string[]): Promise<void> {
+    await input.request(boxId, { op: "child-mark", childId, submissionIds })
     const latest = current(boxId, childId)
     if (!latest) return
-    for (const entry of latest.entries) if (done.includes(entry.submissionId)) entry.delivered = true
+    for (const entry of latest.entries) if (submissionIds.includes(entry.submissionId)) entry.delivered = true
     latest.dropped = 0
+  }
+  async function orphan(boxId: string, view: ChildView): Promise<void> {
+    const { childId } = view
+    await mark(boxId, childId, view.entries.filter(entry => !entry.delivered).map(entry => entry.submissionId))
+    const latest = current(boxId, childId) ?? view
+    latest.stopped = true
+    input.log?.({ type: "child_orphaned", childId, parentAgentId: view.parent.agentId, parentHostId: view.parent.hostId, boxId })
+    await input.request(boxId, { op: "child-stop", childId }).catch(() => { latest.stopped = false })
   }
   const queueOutbox = (boxId: string, view: ChildView): void => { if (view.entries.some(entry => !entry.delivered)) enqueue(view.parent, boxId + ":" + view.childId, () => deliverOutbox(boxId, view.childId)) }
   const drop = (failure: Failure): void => { const index = failures.indexOf(failure); if (index >= 0) failures.splice(index, 1) }

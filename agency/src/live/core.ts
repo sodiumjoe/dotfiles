@@ -51,6 +51,7 @@ export type LiveCore = {
   forget(agentId: string): Promise<{ state: "forgotten"; agentId: string }>
   agents(): Promise<RosterRow[]>
   liveRows(): RosterRow[]
+  indexed(agentId: string): Promise<boolean>
   changed(after: string | null, waitMs: number): Promise<string>
   excerpt(agentId: string, turns: number): Promise<ConversationExcerpt>
   transcript(agentId: string): Promise<Transcript>
@@ -353,6 +354,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     },
     agents: () => roster.rows(table),
     liveRows: () => liveRows(table),
+    indexed: agentId => input.index.has(agentId),
     async changed(after, waitMs) {
       const prefix = generation + ":", known = after?.startsWith(prefix) ? Number(after.slice(prefix.length)) : null
       return prefix + await table.changed(known !== null && Number.isSafeInteger(known) ? known : null, waitMs)

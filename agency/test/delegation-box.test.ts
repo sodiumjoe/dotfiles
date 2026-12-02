@@ -112,6 +112,22 @@ test("deliver submits once into an idle parent, refuses a busy one with BUSY, an
   await f.verifyZeroSurvivors()
 })
 
+test("a delivery to a parent that was never indexed replies gone", { timeout: 90000 }, async t => {
+  const { f, call } = await box(t), parent = await f.start()
+  await f.stop(parent.agentId)
+  assert.deepEqual(await call("deliver", { parentAgentId: parent.agentId, childId: randomUUID(), submissionId: randomUUID(), label: "[child]", text: "the answer" }), { state: "gone" })
+  await f.verifyZeroSurvivors()
+})
+
+test("a delivery to a stopped, indexed parent is not found", { timeout: 90000 }, async t => {
+  const { f, call, failure } = await box(t), parent = await f.start()
+  await f.prompt(parent.agentId, "hello")
+  await f.stop(parent.agentId)
+  const refused = await failure(call("deliver", { parentAgentId: parent.agentId, childId: randomUUID(), submissionId: randomUUID(), label: "[child]", text: "the answer" }))
+  assert.equal(refused.code, "NOT_FOUND")
+  await f.verifyZeroSurvivors()
+})
+
 test("the startup sweep turns an open turn of a child that is not live into an interrupted entry", { timeout: 90000 }, async t => {
   const { f, children, reconnect } = await box(t), childId = randomUUID(), turn = randomUUID()
   const outbox = createOutboxStore(f.paths.persistentRoot)

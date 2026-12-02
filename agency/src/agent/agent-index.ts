@@ -1,9 +1,9 @@
 import { randomUUID } from "node:crypto"
-import { link, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
+import { link, lstat, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 export type IndexEntry = { version: 1; agentId: string; backendId: "claude-agent-acp" | "codex-acp"; nativeSessionId: string; cwd: string; createdAt: string; origin: "new" | "import" }
-export type AgentIndex = { ensure(entry: IndexEntry): Promise<boolean>; list(): Promise<IndexEntry[]>; remove(agentId: string): Promise<void>; migrated(): Promise<boolean>; markMigrated(): Promise<void> }
+export type AgentIndex = { ensure(entry: IndexEntry): Promise<boolean>; has(agentId: string): Promise<boolean>; list(): Promise<IndexEntry[]>; remove(agentId: string): Promise<void>; migrated(): Promise<boolean>; markMigrated(): Promise<void> }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 
@@ -26,6 +26,10 @@ export function createAgentIndex(root: string): AgentIndex {
       try { await link(temporary, file(entry.agentId)); return true }
       catch (error) { if ((error as NodeJS.ErrnoException).code === "EEXIST") return false; throw error }
       finally { await rm(temporary, { force: true }) }
+    },
+    async has(agentId) {
+      if (!UUID.test(agentId)) return false
+      try { await lstat(file(agentId)); return true } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error }
     },
     async list() {
       let names: string[]

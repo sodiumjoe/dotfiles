@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { mkdtemp, rm, writeFile, mkdir } from "node:fs/promises"
+import { chmod, mkdtemp, rm, writeFile, mkdir } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { createAgentIndex, type IndexEntry } from "../src/agent/agent-index.js"
@@ -30,4 +30,17 @@ test("concurrent first writes of the same agent produce exactly one entry", asyn
   const results = await Promise.all([index.ensure(entry(id)), index.ensure(entry(id)), index.ensure(entry(id))])
   assert.deepEqual(results.sort(), [false, false, true])
   assert.equal((await index.list()).length, 1)
+})
+
+test("has reports an indexed agent, a missing one, and rethrows other errors", { skip: process.getuid?.() === 0 }, async t => {
+  const root = await mkdtemp(join(tmpdir(), "agency-index-"))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const index = createAgentIndex(root), id = "55555555-5555-4555-8555-555555555555", other = "66666666-6666-4666-8666-666666666666"
+  assert.equal(await index.has(id), false)
+  await index.ensure(entry(id))
+  assert.equal(await index.has(id), true)
+  assert.equal(await index.has(other), false)
+  const dir = join(root, "agents", "index")
+  await chmod(dir, 0o000)
+  try { await assert.rejects(index.has(id), { code: "EACCES" }) } finally { await chmod(dir, 0o700) }
 })

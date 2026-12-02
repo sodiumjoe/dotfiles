@@ -7,8 +7,9 @@ export function childSubmissionId(childId: string, submissionId: string): string
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-${(8 + (parseInt(hex[16]!, 16) & 3)).toString(16)}${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
-export async function deliverToParent(core: LiveCore, request: { parentAgentId: string; childId: string; submissionId: string; label: string; text: string }): Promise<{ state: "delivered" }> {
+export async function deliverToParent(core: LiveCore, request: { parentAgentId: string; childId: string; submissionId: string; label: string; text: string }): Promise<{ state: "delivered" } | { state: "gone" }> {
   const agent = core.liveAgents().find(value => value.agentId === request.parentAgentId)
+  if (!agent && !await core.indexed(request.parentAgentId)) return { state: "gone" }
   if (!agent || agent.phase !== "ready") throw new RequestError("NOT_FOUND", "parent agent " + request.parentAgentId + " is not live")
   const submissionId = childSubmissionId(request.childId, request.submissionId)
   if (agent.turns?.inspect(submissionId)) return { state: "delivered" }

@@ -186,6 +186,22 @@ test("a devbox may delegate only for its own agents", async () => {
   assert.deepEqual([accepted.protocol, accepted.ok, accepted.result], [REQUEST_PROTOCOL, true, { state: "children", children: [] }])
 })
 
+test("an answer for a parent that is gone is marked delivered and its child is stopped", async () => {
+  const child = agent(10), first = entry("one"), second = entry("two"), events: Array<{ type: string } & Record<string, unknown>> = []
+  const { boxes, coordinator, sent } = world([host(devbox, "climate"), host(boxId(2), "climate-agency-0002")], { deliver: async () => ({ state: "gone" }), log: event => events.push(event) })
+  boxes.set(boxId(2), [view(child, parentA, [entry("old", true), first, second])])
+  coordinator.changed(boxId(2))
+  await until(async () => sent("child-stop").length ? true : undefined)
+  assert.deepEqual(sent("child-mark").map(call => [call.hostId, call.payload]), [[boxId(2), { op: "child-mark", childId: child, submissionIds: [first.submissionId, second.submissionId] }]])
+  assert.deepEqual(sent("child-stop").map(call => [call.hostId, call.payload]), [[boxId(2), { op: "child-stop", childId: child }]])
+  assert.deepEqual(events.filter(event => event.type === "child_orphaned"), [{ type: "child_orphaned", childId: child, parentAgentId: parentA.agentId, parentHostId: devbox, boxId: boxId(2) }])
+  assert.equal(sent("deliver").length, 1)
+  coordinator.changed(boxId(2)); coordinator.changed(devbox)
+  await pause(50)
+  assert.equal(sent("deliver").length, 1)
+  assert.equal(sent("child-stop").length, 1)
+})
+
 test("a child's parent is pinned when it starts or is first seen, and a box reply that changes it is not delivered", async () => {
   const seen = agent(60), redirected = entry("to someone else")
   const { boxes, coordinator, sent } = world([host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")])
