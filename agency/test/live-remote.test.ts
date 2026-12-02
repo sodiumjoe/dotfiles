@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto"
 import { liveHandlerFixture } from "./live-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { connectHandlerBridge } from "../src/bridge/handler-client.js"
+import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
 
@@ -96,5 +97,19 @@ test("closing an editor rings the doorbell, and the remote rows carry attention 
   assert.notEqual((await changing).revision, before)
   assert.ok(Date.now() - since < 7000)
   assert.equal((await live()).editors, 1)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the runtime bridge forwards delegate requests", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t), { agentId } = await f.start(), seen: unknown[] = []
+  transport.peer.onRequest(async (channel, payload) => {
+    if (channel !== "delegate") throw new Error("unexpected " + channel)
+    seen.push(payload)
+    return { protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result: { state: "children", children: [] } }
+  })
+  const result = await f.request({ op: "delegate", action: "list", callerAgentId: agentId, cwd: f.paths.runtimeRoot })
+  assert.deepEqual(result, { state: "delegate", value: { state: "children", children: [] } })
+  assert.equal(seen.length, 1)
+  assert.equal((seen[0] as { op: string }).op, "list")
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

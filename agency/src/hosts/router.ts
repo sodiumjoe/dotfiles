@@ -75,7 +75,7 @@ export function createHostRouter(input: { hostId: string; inventory: { list(): P
   }
 }
 export function registerHostRouter(input: { bridge: HandlerBridge; router: HostRouter }): { unregister(): void; owners(): number; upward(payload: unknown, signal?: AbortSignal): Promise<unknown> } {
-  const owners: Array<{ peer: object; send(route: HostRoute, signal?: AbortSignal): Promise<unknown> }> = []
+  const owners: Array<{ peer: Parameters<typeof requestBridgeRead>[0]; send(route: HostRoute, signal?: AbortSignal): Promise<unknown> }> = []
   let remove: (() => void) | undefined
   const relay = (route: HostRoute, signal?: AbortSignal) => {
     const owner = owners.at(-1)
@@ -106,7 +106,7 @@ export function registerHostRouter(input: { bridge: HandlerBridge; router: HostR
     upward: async (payload, signal) => {
       const owner = owners.at(-1)
       if (!owner) bridgeError("HOST_UNAVAILABLE")
-      return (owner.peer as Parameters<typeof requestBridgeRead>[0]).request("delegate", payload, { ...(signal ? { signal } : {}) })
+      return owner.peer.request("delegate", payload, { ...(signal ? { signal } : {}) })
     }
   }
 }

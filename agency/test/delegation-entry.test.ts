@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises"
+import { chmod, mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -50,6 +50,30 @@ test("a start from a subdirectory forwards the normalized remote, the relative p
 test("a directory outside any repository is refused", async t => {
   const f = await setup(t)
   await assert.rejects(f.entry(start(f.outside)), { code: "INVALID", message: f.outside + " is not in a git repository with an origin remote" })
+  assert.equal(f.calls.length, 0)
+})
+
+test("a start from the repository root sends path .", async t => {
+  const f = await setup(t)
+  await f.entry(start(f.repo))
+  assert.equal((f.calls[0] as { path: string }).path, ".")
+})
+
+test("a repository without an origin remote is refused", async t => {
+  const f = await setup(t)
+  git(f.repo, "remote", "remove", "origin")
+  await assert.rejects(f.entry(start(f.repo)), { code: "INVALID", message: f.repo + " is not in a git repository with an origin remote" })
+  assert.equal(f.calls.length, 0)
+})
+
+test("git output over the buffer limit is reported as a git failure", async t => {
+  const f = await setup(t), shims = await realpath(await mkdtemp(join(tmpdir(), "agency-shim-"))), path = process.env.PATH
+  t.after(async () => { process.env.PATH = path; await rm(shims, { recursive: true, force: true }) })
+  await writeFile(join(shims, "git"), '#!/bin/sh\nif [ "$1" = rev-parse ]; then head -c 1100000 /dev/zero | tr "\\0" x; exit 0; fi\nPATH="$REAL_PATH" exec git "$@"\n')
+  await chmod(join(shims, "git"), 0o755)
+  process.env.REAL_PATH = path; process.env.PATH = shims + ":" + path
+  t.after(() => { delete process.env.REAL_PATH })
+  await assert.rejects(f.entry(start(f.repo)), (error: unknown) => (error as { code?: string }).code === "FAILED" && /^git failed: /.test((error as Error).message))
   assert.equal(f.calls.length, 0)
 })
 

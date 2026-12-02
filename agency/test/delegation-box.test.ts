@@ -17,6 +17,7 @@ import { createConversation } from "../src/agent/conversation.js"
 import { unwrapReply } from "../src/delegation/reply.js"
 import { RequestError } from "../src/live/errors.js"
 
+Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" })
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim()
 async function repos(t: { after(fn: () => Promise<void>): void }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), "agency-box-")))
@@ -110,6 +111,13 @@ test("deliver submits once into an idle parent, refuses a busy one with BUSY, an
   assert.match(refused.message, /is busy/)
   await f.releasePrompts()
   await held
+  await f.verifyZeroSurvivors()
+})
+
+test("a deliver label longer than 1024 bytes is rejected", { timeout: 90000 }, async t => {
+  const { f, call, failure } = await box(t), parent = await f.start()
+  const refused = await failure(call("deliver", { parentAgentId: parent.agentId, childId: randomUUID(), submissionId: randomUUID(), label: "x".repeat(1025), text: "the answer" }))
+  assert.equal(refused.code, "INVALID")
   await f.verifyZeroSurvivors()
 })
 

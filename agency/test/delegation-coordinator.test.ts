@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto"
 import test from "node:test"
 import { until } from "./control-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
-import { acceptUpward, createCoordinator, parentActivity, type DelegateRequest } from "../src/delegation/coordinator.js"
+import { acceptUpward, createCoordinator, parentActivity, parseDelegateRequest, type DelegateRequest } from "../src/delegation/coordinator.js"
 import { UnreadyBox, type Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
 import type { OutboxEntry, ParentLink } from "../src/delegation/outbox.js"
@@ -184,6 +184,16 @@ test("a devbox may delegate only for its own agents", async () => {
   assert.equal(unready.error?.code, "UNAVAILABLE")
   const accepted = await acceptUpward({ op: "list", parent: parentA }, devbox, coordinator) as { protocol: string; ok: boolean; result: JsonObject }
   assert.deepEqual([accepted.protocol, accepted.ok, accepted.result], [REQUEST_PROTOCOL, true, { state: "children", children: [] }])
+})
+
+test("parseDelegateRequest rejects unknown ops and malformed fields", () => {
+  const rejects = (payload: unknown) => assert.throws(() => parseDelegateRequest(payload), (error: unknown) => error instanceof RequestError && error.code === "INVALID", JSON.stringify(payload))
+  rejects("list"); rejects(null); rejects({ op: "drop", parent: parentA }); rejects({ op: "list" }); rejects({ op: "list", parent: { hostId: "short", agentId: agent(1) } })
+  rejects({ op: "list", parent: { ...parentA, extra: 1 } }); rejects({ op: "list", parent: parentA, extra: 1 })
+  rejects({ op: "ask", parent: parentA, childId: "nope", text: "x" }); rejects({ op: "ask", parent: parentA, childId: agent(5) })
+  rejects({ ...start(parentA), depth: 65 }); rejects({ ...start(parentA), depth: 1.5 }); rejects({ ...start(parentA), parentName: "x".repeat(257) })
+  rejects({ ...start(parentA), ref: "x".repeat(1025) }); rejects({ ...start(parentA), backendId: 7 }); rejects({ ...start(parentA), task: undefined })
+  assert.deepEqual(parseDelegateRequest({ op: "stop", parent: parentA, childId: agent(5) }), { op: "stop", parent: parentA, childId: agent(5) })
 })
 
 test("an answer for a parent that is gone is marked delivered and its child is stopped", async () => {

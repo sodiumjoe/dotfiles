@@ -6,6 +6,7 @@ import { join } from "node:path"
 import test, { after } from "node:test"
 import { findCheckout, gitEnvironment, normalizeRemote, prepareCheckout } from "../src/delegation/checkout.js"
 
+Object.assign(process.env, { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" })
 const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim()
 let template: Promise<{ root: string; first: string }> | undefined
 async function build() {
@@ -32,6 +33,11 @@ async function repos(t: { after(fn: () => Promise<void>): void }) {
 
 test("remote URLs of every common form normalize to host and path", () => {
   for (const url of ["git@github.com:sodiumjoe/dotfiles.git", "ssh://git@github.com/sodiumjoe/dotfiles", "https://user@github.com/sodiumjoe/dotfiles.git/"]) assert.equal(normalizeRemote(url), "github.com/sodiumjoe/dotfiles")
+})
+
+test("normalizeRemote treats ssh, scp-style and https forms of one repository as the same", () => {
+  const forms = ["ssh://git@Host.example:22/org/repo.git", "git@host.example:org/repo.git", "https://host.example/org/repo", "https://user@HOST.EXAMPLE:8443/org/repo/", "ssh://host.example/org/repo.git"]
+  for (const url of forms) assert.equal(normalizeRemote(url), "host.example/org/repo", url)
 })
 
 test("the checkout whose origin matches is found among root patterns", async t => {

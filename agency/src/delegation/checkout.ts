@@ -16,9 +16,11 @@ function git(cwd: string, args: string[]): Promise<string> {
 export function normalizeRemote(url: string): string {
   let value = url.trim().replace(/\/+$/, "").replace(/\.git$/, "")
   const scp = /^[^@/]+@([^:/]+):(.+)$/.exec(value)
-  if (scp) return scp[1] + "/" + scp[2]
-  value = value.replace(/^[a-z+]+:\/\//, "").replace(/^[^@/]+@/, "")
-  return value
+  if (scp) return scp[1]!.toLowerCase() + "/" + scp[2]
+  value = value.replace(/^[a-z+]+:\/\//i, "").replace(/^[^@/]+@/, "")
+  const slash = value.indexOf("/")
+  const host = (slash < 0 ? value : value.slice(0, slash)).replace(/:\d*$/, "").toLowerCase()
+  return slash < 0 ? host : host + value.slice(slash)
 }
 
 export async function findCheckout(remote: string, roots: string[]): Promise<string | null> {

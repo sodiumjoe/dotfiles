@@ -23,7 +23,11 @@ async function repository(cwd: string): Promise<{ remote: string; path: string }
     const here = await realpath(cwd), top = await realpath(await git(here, ["rev-parse", "--show-toplevel"])), origin = await git(here, ["remote", "get-url", "origin"])
     if (!origin) throw refusal
     return { remote: normalizeRemote(origin), path: relative(top, here) || "." }
-  } catch { throw refusal }
+  } catch (error) {
+    const failure = error as { killed?: boolean; code?: unknown; message?: string }
+    if (failure.killed === true || failure.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") throw new RequestError("FAILED", "git failed: " + failure.message)
+    throw refusal
+  }
 }
 
 export function createDelegateEntry(input: { core: LiveCore; outbox: OutboxStore; hostId: string; isLaptop(): boolean; coordinator: Coordinator; upward(payload: JsonObject): Promise<unknown>; owners(): number }): (request: DelegateOperation) => Promise<JsonObject> {

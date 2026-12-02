@@ -47,7 +47,7 @@ async function perform(op: string, value: Record<string, unknown>, box: Box, cor
   }
   const request = validated(() => {
     shape(value, ["parentAgentId", "childId", "submissionId", "label", "text"])
-    return { parentAgentId: id(value.parentAgentId), childId: id(value.childId), submissionId: id(value.submissionId), label: longText(value.label, "label").toWellFormed(), text: longText(typeof value.text === "string" ? value.text.toWellFormed() : value.text, "text") }
+    return { parentAgentId: id(value.parentAgentId), childId: id(value.childId), submissionId: id(value.submissionId), label: text(value.label, 1024), text: longText(typeof value.text === "string" ? value.text.toWellFormed() : value.text, "text") }
   })
   return deliverToParent(core, request)
 }
