@@ -1,5 +1,5 @@
 model = "gpt-6.1-sol"
-sandbox = "workspace-write"
+sandbox_mode = "workspace-write"
 model_reasoning_effort = "high"
 
 [features]
@@ -9,11 +9,6 @@ hooks = true
 notifications = ["agent-turn-complete", "approval-requested", "plan-mode-prompt"]
 notification_method = "osc9"
 notification_condition = "unfocused"
-
-[approval]
-auto_approve = ["read_file", "list_directory", "grep", "glob", "shell:ls*", "shell:cat*", "shell:head*", "shell:tail*", "shell:grep*", "shell:rg*", "shell:find*", "shell:fd*", "shell:git log*", "shell:git diff*", "shell:git status*", "shell:git show*", "shell:git branch*", "shell:work *"]
-suggest = ["shell:curl*", "shell:git push*", "shell:git pull*", "shell:git merge*", "shell:git rebase*", "shell:git checkout*"]
-deny = ["shell:git reset --hard*", "shell:git clean -f*", "shell:rm -rf /*", "shell:sudo*"]
 
 [projects."~/stripe/work"]
 trust_level = "trusted"
