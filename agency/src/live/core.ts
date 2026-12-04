@@ -91,7 +91,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
   const droppedUpdates = new WeakMap<LiveAgent, number>()
   const { context, events } = input, root = context.paths.persistentRoot, generation = context.state.handlerGeneration
   const table = createLiveTable(), admissions = new Map<string, Promise<void>>(), unverified = new Set<string>(), roster = createRoster({ index: input.index, homes: input.homes })
-  const models = createModelCache({ root, ...(dependencies.modelSource ? { source: dependencies.modelSource } : {}) })
+  const models = createModelCache({ root, ...(dependencies.modelSource ? { source: dependencies.modelSource } : {}), ...(events ? { log: event => events.append(event) } : {}) })
   const permissions = createPermissionArbiter({ hostId: context.paths.hostKey, handlerGeneration: generation, changed: () => table.touch() })
   const broker = createPermissionBroker({ routing: permissions, cwd: target => table.get(target.agentId)?.cwd ?? "/", respond(target, requestId, result) {
     const agent = table.get(target.agentId)

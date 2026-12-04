@@ -211,6 +211,14 @@ async function publish(path: string, value: unknown, expected?: Buffer, filesyst
   }
 }
 
+export async function readPrivateJson(path: string): Promise<unknown> {
+  return readJson(path)
+}
+
+export async function writePrivateJson(path: string, value: unknown): Promise<void> {
+  return publish(path, value)
+}
+
 export async function readHandlerRecord(path: string): Promise<HandlerGenerationRecord> {
   return parseHandlerRecord(await readJson(path))
 }
