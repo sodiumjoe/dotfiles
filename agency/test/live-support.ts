@@ -33,6 +33,7 @@ export async function liveHandlerFixture(t: TestContext, options: { delegationRo
     await writeFile(join(directory, "adapter.json"), JSON.stringify({ name: adapter, version: "1.0.0", main: "agent-provider.js" }), { mode: 0o600 })
     await writeFile(join(directory, "agent-provider.js"), await readFile(fileURLToPath(new URL("./fixtures/acp-provider.js", import.meta.url))), { mode: 0o600 })
     await writeFile(join(directory, "declared.json"), "{}", { mode: 0o600 })
+    if (backend === "claude-agent-acp") { await mkdir(join(directory, "tool-calls"), { mode: 0o700 }); await writeFile(join(directory, "tool-calls/renderer.js"), "export class AcpToolCallRenderer { fieldsOfResult() { return {} } }", { mode: 0o600 }) }
     if (sdk) { await writeFile(join(directory, sdk), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.3.232", main: "sdk.js" }), { mode: 0o600 }); await writeFile(join(directory, "sdk.js"), "", { mode: 0o600 }) }
     profiles.push({ id: backend, enabled: true, executable: join(directory, "native"), adapterPackageJson: join(directory, "adapter.json"), sdkPackageJson: sdk ? join(directory, sdk) : null, configurationFiles: [join(directory, "declared.json")] })
   }
