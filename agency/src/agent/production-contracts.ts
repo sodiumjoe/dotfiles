@@ -18,11 +18,11 @@ const codex: LaunchContract = Object.freeze({
   deadlines: Object.freeze({ commandMs: 5000, spawnMs: 5000, initializeMs: 15000, sessionMs: 15000, optionMs: 5000, promptMs: 90000, transportCloseMs: 1000, processTerminateMs: 5000, absenceMs: 2000, overallMs: 150000 }),
 })
 const claude: LaunchContract = Object.freeze({
-  id: "claude-agent-acp-0.102",
+  id: "claude-agent-acp-0.115",
   providerId: "claude-agent-acp",
   adapterPackage: "@agentclientprotocol/claude-agent-acp",
-  adapterVersion: "0.102.0",
-  sdkVersion: "0.3.321",
+  adapterVersion: "0.115.1",
+  sdkVersion: "0.3.337",
   sessionLoad: true,
   promptCapabilities: Object.freeze({ image: true, audio: false, embeddedContext: true }),
   modes: Object.freeze({ state: "values", values: Object.freeze(["default", "acceptEdits", "plan", "bypassPermissions", "auto"]) }) as LaunchContract["modes"],

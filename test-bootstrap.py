@@ -169,7 +169,7 @@ process.stdout.write(JSON.stringify({ defaultBackendId: config.defaultBackendId 
         claude.write_text("#!/bin/sh\necho 'provider execution is forbidden in bootstrap tests' >&2\nexit 1\n")
         claude.chmod(0o755)
         self.claude_adapter = modules / "@agentclientprotocol/claude-agent-acp"
-        for package, version in (("@agentclientprotocol/claude-agent-acp", "0.102.0"), ("@anthropic-ai/claude-agent-sdk", "0.3.321")):
+        for package, version in (("@agentclientprotocol/claude-agent-acp", "0.115.1"), ("@anthropic-ai/claude-agent-sdk", "0.3.337")):
             (modules / package).mkdir(parents=True)
             (modules / package / "package.json").write_text(json.dumps({"name": package, "version": version, "main": "index.js"}))
             (modules / package / "index.js").write_text('throw new Error("provider execution is forbidden in bootstrap tests")')
