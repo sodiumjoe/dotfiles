@@ -222,15 +222,76 @@ local function currentZoomWindows()
     return windowRules.classifyZoomWindows(zoom:allWindows() or {})
 end
 
-local function dragWindowToSpace(win, direction, callback)
+local function waitFor(predicate, timeout, callback)
+    local deadline = hs.timer.secondsSinceEpoch() + timeout
+    local function poll()
+        if predicate() then
+            return callback(true)
+        end
+        if hs.timer.secondsSinceEpoch() > deadline then
+            return callback(false)
+        end
+        hs.timer.doAfter(0.05, poll)
+    end
+    poll()
+end
+
+local function activeSpace()
+    return hs.spaces.activeSpaceOnScreen(hs.screen.primaryScreen())
+end
+
+local function windowSpace(win)
+    local spaces = hs.spaces.windowSpaces(win:id())
+    return spaces and spaces[1]
+end
+
+local function switchToSpace(target, callback)
+    local spaces = hs.spaces.spacesForScreen(hs.screen.primaryScreen()) or {}
+    local function indexOf(id)
+        for i, space in ipairs(spaces) do
+            if space == id then
+                return i
+            end
+        end
+    end
+
+    local function step()
+        local from, to = indexOf(activeSpace()), indexOf(target)
+        if not from or not to then
+            return callback(false)
+        end
+        if from == to then
+            return hs.timer.doAfter(0.2, function()
+                callback(true)
+            end)
+        end
+        local offset = to > from and 1 or -1
+        local expected = spaces[from + offset]
+        hs.eventtap.keyStroke({ "ctrl", "cmd" }, offset > 0 and "l" or "h", 0)
+        waitFor(
+            function()
+                return activeSpace() == expected
+            end,
+            3,
+            function(ok)
+                if ok then
+                    step()
+                else
+                    callback(false)
+                end
+            end
+        )
+    end
+
+    step()
+end
+
+local function dragWindowToSpace(win, direction, target, callback)
     win:focus()
     hs.timer.doAfter(0.15, function()
         local zoomRect = win:zoomButtonRect()
         if not zoomRect then
-            if callback then
-                callback()
-            end
-            return
+            return callback(false)
         end
         local grabPoint = hs.geometry.point(zoomRect.x + zoomRect.w + 5, zoomRect.y + zoomRect.h / 2)
         local origCursor = hs.mouse.absolutePosition()
@@ -239,13 +300,30 @@ local function dragWindowToSpace(win, direction, callback)
         hs.timer.doAfter(0.15, function()
             local key = direction == "right" and "l" or "h"
             hs.eventtap.keyStroke({ "ctrl", "cmd" }, key, 0)
-            hs.timer.doAfter(0.35, function()
-                hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.leftMouseUp, grabPoint):post()
-                hs.mouse.absolutePosition(origCursor)
-                if callback then
-                    hs.timer.doAfter(0.15, callback)
+            waitFor(
+                function()
+                    return windowSpace(win) == target
+                end,
+                3,
+                function(moved)
+                    hs.eventtap.event.newMouseEvent(hs.eventtap.event.types.leftMouseUp, grabPoint):post()
+                    hs.mouse.absolutePosition(origCursor)
+                    if not moved then
+                        return callback(false)
+                    end
+                    waitFor(
+                        function()
+                            return activeSpace() == target
+                        end,
+                        3,
+                        function(arrived)
+                            hs.timer.doAfter(0.3, function()
+                                callback(arrived)
+                            end)
+                        end
+                    )
                 end
-            end)
+            )
         end)
     end)
 end
@@ -261,7 +339,7 @@ local function moveWindowsToDesktops(callback)
         return
     end
 
-    local activeSpace = hs.spaces.activeSpaceOnScreen(hs.screen.primaryScreen())
+    local originalSpace = activeSpace()
 
     -- Collect windows that need moving
     local toMove = {}
@@ -312,31 +390,39 @@ local function moveWindowsToDesktops(callback)
     end
 
     -- Move windows one at a time via chained callbacks
+    local function finish()
+        switchToSpace(originalSpace, function(ok)
+            if not ok then
+                log.e("could not return to space " .. tostring(originalSpace))
+            end
+            if callback then
+                hs.timer.doAfter(0.3, callback)
+            end
+        end)
+    end
+
     local function moveNext(i)
         if i > #toMove then
-            -- Return to original space
-            hs.timer.doAfter(0.3, function()
-                hs.spaces.gotoSpace(activeSpace)
-                if callback then
-                    hs.timer.doAfter(0.5, callback)
-                end
-            end)
-            return
+            return finish()
         end
 
         local entry = toMove[i]
-        local winSpace = hs.spaces.windowSpaces(entry.win:id())
-        local winOnSpace = winSpace and winSpace[1]
-        if not winOnSpace then
-            moveNext(i + 1)
-            return
+        local winOnSpace = windowSpace(entry.win)
+        if not winOnSpace or winOnSpace == entry.target then
+            return moveNext(i + 1)
         end
         local direction = (winOnSpace == workSpace) and "right" or "left"
 
         -- Navigate to the window's space first so focus + drag works
-        hs.spaces.gotoSpace(winOnSpace)
-        hs.timer.doAfter(0.2, function()
-            dragWindowToSpace(entry.win, direction, function()
+        switchToSpace(winOnSpace, function(switched)
+            if not switched then
+                log.e("could not switch to space " .. tostring(winOnSpace))
+                return finish()
+            end
+            dragWindowToSpace(entry.win, direction, entry.target, function(moved)
+                if not moved then
+                    log.e("could not move window to space " .. tostring(entry.target) .. ": " .. entry.win:title())
+                end
                 moveNext(i + 1)
             end)
         end)
