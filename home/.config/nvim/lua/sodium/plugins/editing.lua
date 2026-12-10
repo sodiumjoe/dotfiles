@@ -65,6 +65,7 @@ return {
     },
     {
         "justinmk/vim-dirvish",
+        cond = vim.fn.has("nvim-0.13") == 0,
         config = function()
             local utils = require("sodium.utils")
             local dirvish_autocmd = utils.augroup("DirvishConfig", { clear = true })

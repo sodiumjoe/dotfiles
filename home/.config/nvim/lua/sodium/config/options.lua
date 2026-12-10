@@ -33,6 +33,7 @@ o.tabstop = 2
 o.shiftwidth = 2
 o.expandtab = true
 o.scrolloff = 5
+o.updatetime = 250
 g.showmode = false
 o.diffopt = [[internal,filler,closeoff,indent-heuristic,inline:char,linematch:40,algorithm:patience,vertical]]
 o.guicursor = [[n-v-sm:block-Cursor,i-c-ci-ve:ver25,r-cr-o:hor20]]

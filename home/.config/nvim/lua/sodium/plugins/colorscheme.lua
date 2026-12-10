@@ -13,7 +13,7 @@ return {
 
             local line_nr_autocmd = utils.augroup("LineNr", { clear = true })
             line_nr_autocmd("FileType", {
-                pattern = { "dirvish", "help" },
+                pattern = { "dirvish", "directory", "help" },
                 callback = function()
                     vim.opt_local.number = false
                 end,
