@@ -36,6 +36,7 @@ run work-cli npm --prefix work-cli test
 run agency bash -c 'cd agency && node dist/scripts/test-groups.js'
 run node-bin npm --prefix node-bin test
 run shell python3 -m unittest discover -s tests/zsh -p 'test_*.py'
+run upgrade python3 -m unittest discover -s tests/bin -p 'test_*.py'
 run neovim bash test-nvim.sh
 run tmux python3 tests/tmux/test_hop_integration.py
 printf 'All workflow tests passed in %ss. Logs: %s\n' "$SECONDS" "$logs"
