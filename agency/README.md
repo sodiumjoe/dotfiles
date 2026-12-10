@@ -4,7 +4,7 @@ Agency owns persistent local agent processes and exposes them to native Agentic 
 
 ## Getting started
 
-Use Node 24.13.0 and the existing pinned lockfile. Build from `agency/` with `npm ci` and `npm run build`, or reuse an existing installation and run only the build. The existing dotfiles deployment provides `~/bin/agy`, which resolves the repository through its symlink chain and uses the pinned Node runtime. It never installs dependencies or builds implicitly.
+Use the Node version pinned in the repository's `.node-version`, currently 24.24.0, and the existing pinned lockfile. `agency/package.json` `engines` must name the same version, or the build fails. The Handler refuses to start on any other version, and a bridge to an enrolled devbox requires the devbox Handler to run the same Node version as this one. Build from `agency/` with `npm ci` and `npm run build`, or reuse an existing installation and run only the build. The existing dotfiles deployment provides `~/bin/agy`, which resolves the repository through its symlink chain and uses the pinned Node runtime. It never installs dependencies or builds implicitly.
 
 The production launch contracts qualify Codex ACP 2.6.0 and Claude ACP 0.115.1 with Claude Agent SDK 0.3.337. Agency starts the Claude adapter with a preload, `src/agent/claude-adapter-preload.ts`, that makes the code fence around command output longer than any fence inside it, so output containing Markdown fences does not turn the rest of the chat into a code block. The preload patches `AcpToolCallRenderer.prototype.fieldsOfResult` in the adapter's `dist/tool-calls/renderer.js` and stops the adapter at startup if that method is gone, so recheck it when upgrading the adapter. These dependencies are exactly pinned in `node-bin/`; other launch versions are rejected. Restore uses the current contract with the agent's native session, and re-applies the model and mode recorded in the provider's session file.
 
@@ -19,7 +19,7 @@ Missing or incompatible dependencies produce an unavailable error; Agency does n
 After a manual build, the same optional validation check is available from the dotfiles repository root:
 
 ```bash
-"${NODENV_ROOT:-$HOME/.nodenv}/versions/24.13.0/bin/node" agency/dist/scripts/setup-provider.js
+"${NODENV_ROOT:-$HOME/.nodenv}/versions/$(cat .node-version)/bin/node" agency/dist/scripts/setup-provider.js
 ```
 
 A custom installation can supply its own private `catalog/providers.json`. Validation checks the resolved default backend and leaves explicit configuration unchanged.

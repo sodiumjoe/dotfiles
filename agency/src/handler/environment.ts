@@ -8,11 +8,12 @@ import { resolvePlatformPaths, type PlatformPaths } from "../platform/paths.js"
 import { assertPrivateDirectory } from "../platform/private-state.js"
 import type { PlatformAdapter } from "../platform/types.js"
 import { ControlError } from "../control/protocol.js"
+import { PINNED_NODE_VERSION } from "../platform/node-version.js"
 
 export type HandlerEnvironment = { paths: PlatformPaths; adapter: PlatformAdapter }
 
 export function assertRuntime(version: string, platform: string): asserts platform is "darwin" | "linux" {
-  if (version !== "24.13.0") throw new ControlError("UNAVAILABLE", "Agency requires Node 24.13.0; this is Node " + version)
+  if (version !== PINNED_NODE_VERSION) throw new ControlError("UNAVAILABLE", "Agency requires Node " + PINNED_NODE_VERSION + "; this is Node " + version)
   if (platform !== "darwin" && platform !== "linux") throw new ControlError("UNAVAILABLE", "unsupported platform")
 }
 

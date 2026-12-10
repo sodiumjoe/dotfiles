@@ -12,6 +12,7 @@ import unittest
 
 
 REPOSITORY = pathlib.Path(__file__).resolve().parent
+NODE_VERSION = (REPOSITORY / ".node-version").read_text().strip()
 
 
 class DeploymentFixture(unittest.TestCase):
@@ -37,6 +38,7 @@ class DeploymentFixture(unittest.TestCase):
             "claude/settings.home.json",
             "claude/settings-merge.jq",
             "codex/config.base.toml",
+            ".node-version",
             "Brewfile.base",
             "Brewfile.work",
             "Brewfile.home",
@@ -122,11 +124,11 @@ class DeploymentFixture(unittest.TestCase):
 class AgencyBootstrapTest(DeploymentFixture):
     def setUp(self):
         super().setUp()
-        self.node = pathlib.Path(os.environ.get("NODENV_ROOT", pathlib.Path.home() / ".nodenv")) / "versions/24.13.0/bin/node"
-        self.assertTrue(self.node.is_file(), "Agency bootstrap tests require Node 24.13.0")
+        self.node = pathlib.Path(os.environ.get("NODENV_ROOT", pathlib.Path.home() / ".nodenv")) / f"versions/{NODE_VERSION}/bin/node"
+        self.assertTrue(self.node.is_file(), f"Agency bootstrap tests require Node {NODE_VERSION}")
         shutil.copytree(REPOSITORY / "agency/dist", self.repo / "agency/dist")
         shutil.copy2(REPOSITORY / "home/bin/acp-codex", self.home_tree / "bin/acp-codex")
-        node = self.owner / ".nodenv/versions/24.13.0/bin/node"
+        node = self.owner / f".nodenv/versions/{NODE_VERSION}/bin/node"
         node.parent.mkdir(parents=True)
         node.symlink_to(self.node)
         self.state = self.root.resolve() / "state"

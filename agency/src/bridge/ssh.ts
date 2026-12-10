@@ -26,7 +26,7 @@ export async function connectBridge(raw: HostEnrollment, options: { action: "int
   try {
     const hello = await peer.ready
     if (hello.hostId !== enrollment.hostId) bridgeError("HOST_IDENTITY_CHANGED")
-    if (hello.nodeVersion !== "v24.13.0") bridgeError("UNSUPPORTED_RUNTIME")
+    if (hello.nodeVersion !== process.version) bridgeError("UNSUPPORTED_RUNTIME")
     if (options.requiredCapabilities.some(channel => !hello.capabilities.includes(channel))) bridgeError("UNSUPPORTED_CAPABILITY")
     return { hello, peer, get diagnostics() { return stderr.toString("utf8") }, request(channel, payload, requestOptions) {
       if (!hello.capabilities.includes(channel)) bridgeError("UNSUPPORTED_CAPABILITY")

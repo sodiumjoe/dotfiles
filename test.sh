@@ -2,10 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+required_node=$(cat .node-version)
 node_version=$(node -p 'process.versions.node' 2>/dev/null || true)
-if [[ "$node_version" != 24.13.0 ]]; then
-  node_bin="${NODENV_ROOT:-$HOME/.nodenv}/versions/24.13.0/bin"
-  [[ -x "$node_bin/node" ]] || { echo "Node 24.13.0 is required; install 24.13.0 with nodenv." >&2; exit 1; }
+if [[ "$node_version" != "$required_node" ]]; then
+  node_bin="${NODENV_ROOT:-$HOME/.nodenv}/versions/$required_node/bin"
+  [[ -x "$node_bin/node" ]] || { echo "Node $required_node is required; install $required_node with nodenv." >&2; exit 1; }
   export PATH="$node_bin:$PATH"
 fi
 for dependency in node npm python3 jq tmux nvim zsh git unison; do
