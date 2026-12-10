@@ -66,7 +66,7 @@ test("Claude qualification uses the executable binary and rejects dependency mis
   const contract = await configureLaunchContract(declaration, profile, evidence)
   assert.equal(contract.entrypoint, join(profile.adapterPackageJson, "../dist/index.js"))
   assert.equal(contract.sessionLoad, true)
-  await assert.rejects(configureLaunchContract(declaration, profile, { ...evidence, adapterVersion: "0.115.2" }), { code: "ADAPTER_UNQUALIFIED" })
+  await assert.rejects(configureLaunchContract(declaration, profile, { ...evidence, adapterVersion: "0.117.1" }), { code: "ADAPTER_UNQUALIFIED" })
   await assert.rejects(configureLaunchContract(declaration, profile, { ...evidence, sdkVersion: "0.3.232" }), { code: "ADAPTER_UNQUALIFIED" })
 })
 
