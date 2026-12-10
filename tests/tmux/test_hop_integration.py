@@ -23,8 +23,8 @@ class TmuxHopTests(unittest.TestCase):
         self.socket = str(self.root / 'server.sock')
         self.env = dict(os.environ, TMUX='', HOME=str(self.root), TMPDIR=str(self.root),
                         TERM='xterm-256color')
-        self.env['PATH'] = os.pathsep.join([str(Path(sys.executable).parent),
-                                          str(Path(shutil.which('tmux')).parent), '/usr/bin', '/bin'])
+        self.env['PATH'] = os.pathsep.join([str(Path(shutil.which('tmux')).parent),
+                                          str(Path(sys.executable).parent), '/usr/bin', '/bin'])
         self.client = None
         self.master = None
         self.drivers = []
