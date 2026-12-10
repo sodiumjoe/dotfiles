@@ -11,9 +11,10 @@ return {
 
             colorscheme.apply()
 
+            local no_number = { "dirvish", "directory", "help" }
             local line_nr_autocmd = utils.augroup("LineNr", { clear = true })
             line_nr_autocmd("FileType", {
-                pattern = { "dirvish", "directory", "help" },
+                pattern = no_number,
                 callback = function()
                     vim.opt_local.number = false
                 end,
@@ -23,6 +24,10 @@ return {
                 callback = function()
                     local bo_ft = vim.bo.filetype
                     if bo_ft and bo_ft:match("^Agentic") then
+                        return
+                    end
+                    if vim.tbl_contains(no_number, bo_ft) then
+                        vim.opt_local.number = false
                         return
                     end
                     local ft = vim.filetype.match({ buf = 0 })
