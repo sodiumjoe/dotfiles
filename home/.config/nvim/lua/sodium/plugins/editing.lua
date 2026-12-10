@@ -64,28 +64,6 @@ return {
         event = "BufWritePre",
     },
     {
-        "justinmk/vim-dirvish",
-        cond = vim.fn.has("nvim-0.13") == 0,
-        config = function()
-            local utils = require("sodium.utils")
-            local dirvish_autocmd = utils.augroup("DirvishConfig", { clear = true })
-            dirvish_autocmd("FileType", {
-                pattern = { "dirvish" },
-                command = "silent! unmap <buffer> <C-p>",
-            })
-            dirvish_autocmd("FileType", {
-                pattern = { "dirvish" },
-                command = "silent! unmap <buffer> <C-n>",
-            })
-            dirvish_autocmd("FileType", {
-                pattern = "dirvish",
-                callback = function()
-                    vim.cmd("syntax on")
-                end,
-            })
-        end,
-    },
-    {
         "tpope/vim-eunuch",
         cmd = {
             "Remove",

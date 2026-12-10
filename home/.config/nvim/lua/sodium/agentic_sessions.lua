@@ -8,10 +8,8 @@ local metadata_keys = {
     Shell = "shell",
 }
 
-local uri_to_fname = vim.uri and vim.uri.to_fname or vim.uri_to_fname
-
 local function file_uri_to_path(uri)
-    local ok, path = pcall(uri_to_fname, uri)
+    local ok, path = pcall(vim.uri.to_fname, uri)
     return ok and path or uri:gsub("^file://", "")
 end
 

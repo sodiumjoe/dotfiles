@@ -11,7 +11,7 @@ return {
 
             colorscheme.apply()
 
-            local no_number = { "dirvish", "directory", "help" }
+            local no_number = { "directory", "help" }
             local line_nr_autocmd = utils.augroup("LineNr", { clear = true })
             line_nr_autocmd("FileType", {
                 pattern = no_number,

@@ -7,9 +7,7 @@ utils.map({
     { "n", [[<leader>cf]], [[:let @+ = expand("%:p")<cr>]] },
 })
 
-if vim.fn.has("nvim-0.13") == 1 then
-    vim.keymap.set("n", "-", "<Plug>(nvim-dir-up)")
-end
+vim.keymap.set("n", "-", "<Plug>(nvim-dir-up)")
 
 require("sodium.review_ui").setup()
 require("sodium.annotations").setup()
