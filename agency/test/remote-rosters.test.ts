@@ -159,6 +159,17 @@ test("a failed removal is logged once and the host stays enrolled", async t => {
   assert.ok(rosters.hosts().some(host => host.hostId === devA.hostId))
 })
 
+test("a host whose name arrives after its first change reports another change", async t => {
+  const { state, source } = fakeListing(), changes: string[] = []
+  const rosters = createRemoteRosters({ ...timing, listing: source, onChange: hostId => { changes.push(hostId) }, list: async () => [hostA], wait: async () => { await pause(5); return "r1" }, read: async () => ({ handlerGeneration: "g1", agents: [] }) })
+  t.after(() => rosters.close())
+  await until(async () => changes.length === 1 ? true : undefined)
+  state.current = listed(Date.now(), [[hostA.hostname, "alpha-box"]])
+  await until(async () => rosters.hosts()[0]?.name === "alpha-box" ? true : undefined)
+  await pause(50)
+  assert.deepEqual(changes, [hostA.hostId, hostA.hostId])
+})
+
 test("an online host carries its friendly name and keeps it when a later listing drops it", async t => {
   const { state, source } = fakeListing()
   state.current = listed(Date.now(), [[hostA.hostname, "alpha-box"]])

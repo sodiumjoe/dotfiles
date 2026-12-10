@@ -149,6 +149,27 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     input.log?.({ type: "child_orphaned", childId, parentAgentId: view.parent.agentId, parentHostId: view.parent.hostId, boxId })
     await input.request(boxId, { op: "child-stop", childId }).catch(() => { latest.stopped = false })
   }
+  const approvals = new Map<string, number>()
+  const queueApprovals = (boxId: string): void => {
+    const box = host(boxId)
+    if (!box) return
+    for (const view of cache.get(boxId) ?? []) {
+      const live = box.agents.find(row => row.agentId === view.childId)?.live
+      if (view.stopped || !live) continue
+      const key = view.childId + ":" + live.providerGeneration, announced = approvals.get(key) ?? 0
+      if (live.pendingApprovals < announced) approvals.set(key, live.pendingApprovals)
+      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle") continue
+      enqueue(view.parent, "approval:" + key, async () => {
+        const latest = host(boxId)?.agents.find(row => row.agentId === view.childId)?.live
+        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0)) return
+        const name = boxName(boxId), count = latest.pendingApprovals
+        const text = "This child is waiting for " + count + " permission " + (count === 1 ? "approval" : "approvals") + " on " + name + ", so its turn cannot finish. Its permission prompts do not appear here. Ask the user to approve or reject them with :AgencyPermissions in the editor, or with `agy permissions` on " + name + "."
+        const reply = await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId: view.childId, submissionId: randomUUID(), label: label(view.childId, name, "needs approval"), text })
+        if (reply.state === "gone") return
+        approvals.set(key, count)
+      })
+    }
+  }
   const queueOutbox = (boxId: string, view: ChildView): void => { if (view.entries.some(entry => !entry.delivered) && (input.activity?.(view.parent) ?? "idle") === "idle") enqueue(view.parent, boxId + ":" + view.childId, () => deliverOutbox(boxId, view.childId)) }
   const drop = (failure: Failure): void => { const index = failures.indexOf(failure); if (index >= 0) failures.splice(index, 1) }
   const queueFailure = (failure: Failure): void => {
@@ -190,6 +211,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           cache.set(hostId, views)
           fresh.set(hostId, at)
           for (const view of views) queueOutbox(hostId, view)
+          queueApprovals(hostId)
         } while (state.again)
       } catch (error) { stale.add(hostId); fresh.delete(hostId); throw error } finally { reads.delete(hostId) }
     })()
@@ -338,8 +360,9 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       }
       const children = [...cache].flatMap(([boxId, views]) => views.filter(view => same(view.parent, request.parent)).map(view => ({
         childId: view.childId, box: boxName(boxId), state: view.stopped ? "stopped" : view.live?.activity ?? "starting",
+        pendingApprovals: view.stopped ? 0 : host(boxId)?.agents.find(row => row.agentId === view.childId)?.live?.pendingApprovals ?? view.live?.pendingApprovals ?? 0,
         answers: { delivered: view.entries.filter(entry => entry.delivered).length, undelivered: view.entries.filter(entry => !entry.delivered).length }, moved: view.moved, title: view.title })))
-      const starting = [...pending].filter(([, job]) => same(job.parent, request.parent)).map(([childId, job]) => ({ childId, box: job.box, state: job.state, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }))
+      const starting = [...pending].filter(([, job]) => same(job.parent, request.parent)).map(([childId, job]) => ({ childId, box: job.box, state: job.state, pendingApprovals: 0, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }))
       return { state: "children", children: [...children, ...starting] }
     },
     changed(hostId) {
@@ -348,6 +371,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       wake()
       const value = host(hostId)
       if (value && pool(value)) void read(hostId).catch(() => undefined)
+      if (cache.has(hostId)) queueApprovals(hostId)
       for (const [boxId, views] of cache) for (const view of views) if (view.parent.hostId === hostId) queueOutbox(boxId, view)
       for (const failure of [...failures]) if (failure.parent.hostId === hostId) queueFailure(failure)
     },
@@ -356,6 +380,8 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       observe()
       wake()
       for (const failure of [...failures]) queueFailure(failure)
+      for (const value of input.hosts()) if (value.state === "online" && pool(value) && (!cache.has(value.hostId) || stale.has(value.hostId) && !fresh.has(value.hostId)) && !reads.has(value.hostId)) void read(value.hostId).catch(() => undefined)
+      for (const boxId of cache.keys()) queueApprovals(boxId)
       const at = now()
       for (const [boxId, views] of cache) {
         const box = host(boxId)

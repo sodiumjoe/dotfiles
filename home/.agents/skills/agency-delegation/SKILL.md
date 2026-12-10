@@ -42,6 +42,7 @@ When delegating would clearly help, say so in your reply, for example "I could r
 ## While it works
 
 - **Its answers arrive by themselves.** Each child turn's final reply is delivered to you as a new message starting `[Agency child 1a2b3c4d · <box> · answer]`. Failures arrive the same way, labelled `failed` or `interrupted`. Never poll `agy delegate list` or send status asks to find out whether it is done.
+- **Approval requests do not come to you.** A child's permission prompts wait on its box. When one is waiting you get a message labelled `needs approval`. Tell the user that the child is blocked until they answer it with `:AgencyPermissions` in the editor; do not approve it yourself.
 - **Follow-ups only while it is idle.** `agy delegate ask <childId> --input-json -` with `{"text": "..."}`. If it replies `BUSY`, tell the user the message is not delivered yet, and send it again after the child's next answer arrives, which is when it is idle.
 - `agy delegate list` shows your children and their state when the user asks about them.
 

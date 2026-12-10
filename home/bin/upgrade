@@ -7,7 +7,7 @@ set -euo pipefail
 usage() {
   echo "Usage: upgrade <formula> [formula ...]"
   echo "       upgrade --npm"
-  echo "Upgrades brew formulae and syncs devbox version pins."
+  echo "Upgrades brew formulae and syncs devbox version pins in ~/stripe/dotfiles/setup.sh."
   echo "--npm updates node-bin packages within their declared ranges and"
   echo "refreshes the committed lockfile."
 }
@@ -35,14 +35,18 @@ if [[ "$1" == "--npm" ]]; then
   exit 0
 fi
 
-DEVBOX_INIT="${DEVBOX_INIT_PATH:-$HOME/stripe/devbox/.devbox-init}"
+DEVBOX_SETUP="${DEVBOX_SETUP_PATH:-$HOME/stripe/dotfiles/setup.sh}"
+PIN_HELPER="$(dirname "$(readlink -f "$0")")/upgrade-devbox-pin"
 
 declare -A DEVBOX_PINS=(
-  [neovim]=NVIM_VERSION
-  [lua-language-server]=LUA_LS_VERSION
-  [efm-langserver]=EFM_VERSION
-  [unison]=UNISON_VERSION
+  [neovim]=NVIM
+  [lua-language-server]=LUA_LS
+  [efm-langserver]=EFM
+  [unison]=UNISON
+  [tree-sitter-cli]=TREE_SITTER
 )
+
+devbox_changed=()
 
 get_brew_version() {
   local formula="$1"
@@ -60,50 +64,33 @@ update_devbox_pin() {
   local formula="$1"
   local new_version="$2"
 
+  if [[ "$formula" == "tmux" ]]; then
+    echo "  devbox: tmux uses prebuilt Artifactory artifacts; build and publish them, then update setup.sh by hand"
+    return
+  fi
   if [[ ! -v "DEVBOX_PINS[$formula]" ]]; then
     return
   fi
-
-  local var_name="${DEVBOX_PINS[$formula]}"
-
-  if [[ ! -f "$DEVBOX_INIT" ]]; then
-    echo "  warning: $DEVBOX_INIT not found, skipping devbox pin update"
+  if [[ ! -f "$DEVBOX_SETUP" ]]; then
+    echo "  warning: $DEVBOX_SETUP not found, skipping devbox pin update"
     return
   fi
-
-  local current_pin
-  current_pin=$(grep -oP "${var_name}=\"?\K[^\"]*" "$DEVBOX_INIT" 2>/dev/null || true)
-
-  if [[ -z "$current_pin" ]]; then
-    echo "  warning: ${var_name} not found in $DEVBOX_INIT"
-    return
+  if "$PIN_HELPER" "$DEVBOX_SETUP" "${DEVBOX_PINS[$formula]}" "$new_version"; then
+    devbox_changed+=("$formula $new_version")
   fi
-
-  local new_pin="$new_version"
-  if [[ "$current_pin" == v* ]]; then
-    new_pin="v${new_version#v}"
-  else
-    new_pin="${new_version#v}"
-  fi
-
-  if [[ "$current_pin" == "$new_pin" ]]; then
-    return
-  fi
-
-  sed -i '' "s|${var_name}=\"${current_pin}\"|${var_name}=\"${new_pin}\"|" "$DEVBOX_INIT"
-  echo "  devbox: ${var_name} ${current_pin} → ${new_pin}"
 }
 
 commit_devbox_if_changed() {
-  if [[ ! -f "$DEVBOX_INIT" ]]; then
-    return
+  local setup_dir
+  setup_dir="$(dirname "$DEVBOX_SETUP")"
+  [[ -f "$DEVBOX_SETUP" ]] || return 0
+  git -C "$setup_dir" diff --quiet -- setup.sh test/setup_test.sh && return 0
+  if ! bash "$setup_dir/test/setup_test.sh"; then
+    echo "  warning: setup tests failed; devbox pin changes left uncommitted in $setup_dir"
+    return 1
   fi
-  pushd "$(dirname "$DEVBOX_INIT")" > /dev/null
-  if ! git diff --quiet .devbox-init 2>/dev/null; then
-    git commit -m "upgrade devbox tool versions" -- .devbox-init
-    echo "committed .devbox-init"
-  fi
-  popd > /dev/null
+  git -C "$setup_dir" commit -m "Upgrade devbox tools: ${devbox_changed[*]}" -- setup.sh test/setup_test.sh
+  echo "committed devbox pins in $setup_dir"
 }
 
 for formula in "$@"; do
