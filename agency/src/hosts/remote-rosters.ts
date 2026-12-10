@@ -67,7 +67,11 @@ export function createRemoteRosters(input: {
     const vouched = new Set([...entries.values()].filter(entry => listing?.names.has(entry.host.hostname)).map(entry => domain(entry.host.hostname)).filter(value => value !== null))
     for (const [hostId, entry] of [...entries]) {
       const host = entry.host
-      if (listing?.names.has(host.hostname)) entry.host = { ...host, name: listing.names.get(host.hostname) ?? null }
+      if (listing?.names.has(host.hostname)) {
+        const name = listing.names.get(host.hostname) ?? null
+        entry.host = { ...host, name }
+        if (name !== host.name) try { input.onChange?.(hostId) } catch {}
+      }
       if (!listing?.complete || entry.kept || host.state !== "offline" || host.since === null || host.since >= listing.at || listing.names.has(host.hostname) || !vouched.has(domain(host.hostname) ?? "")) continue
       input.log?.({ type: "remote_host_deleted", hostId, hostname: host.hostname, name: entry.host.name, since: host.since, agents: host.agents.map(row => row.agentId) })
       try {

@@ -158,8 +158,8 @@ test("list shows only the caller's children, and ask or stop for another parent'
   coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
   await until(async () => sent("children").length === 2 ? true : undefined)
   await pause(20)
-  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentA }), { state: "children", children: [{ childId: mine, box: "climate-agency-0001", state: "idle", answers: { delivered: 1, undelivered: 2 }, moved: false, title: "Fix the build" }] })
-  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentB }), { state: "children", children: [{ childId: theirs, box: "climate-agency-0002", state: "stopped", answers: { delivered: 0, undelivered: 1 }, moved: false, title: null }] })
+  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentA }), { state: "children", children: [{ childId: mine, box: "climate-agency-0001", state: "idle", pendingApprovals: 0, answers: { delivered: 1, undelivered: 2 }, moved: false, title: "Fix the build" }] })
+  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentB }), { state: "children", children: [{ childId: theirs, box: "climate-agency-0002", state: "stopped", pendingApprovals: 0, answers: { delivered: 0, undelivered: 1 }, moved: false, title: null }] })
   const refused = (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND"
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentA, childId: theirs, text: "more" }), refused)
   await assert.rejects(coordinator.handle({ op: "stop", parent: parentA, childId: theirs }), refused)
@@ -422,6 +422,60 @@ test("tries the next box when a start meets BUSY, keeps that box's stopped child
   assert.equal(sent("children").filter(call => call.hostId === boxId(1)).length, reads + 1)
 })
 
+test("a restarted coordinator lists a busy child once its box is named, without a further change on the box", { timeout: 5000 }, async () => {
+  const child = agent(80), busy = row(child, "working"), hosts = [host(devbox, "climate"), host(boxId(1), null, [busy])]
+  const { boxes, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA, [], { live: busy.live })])
+  coordinator.changed(boxId(1))
+  await pause(20)
+  assert.equal(sent("children").length, 0)
+  hosts[1] = host(boxId(1), "climate-agency-0001", [busy])
+  coordinator.tick()
+  await until(async () => sent("children").length ? true : undefined)
+  await pause(20)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.childId, value.state]), [[child, "working"]])
+})
+
+const waiting = (childId: string, count: number): RosterRow => { const value = row(childId, "working"); return { ...value, live: { ...value.live!, pendingApprovals: count } } }
+
+test("tells the parent once when its child starts waiting for approval, lists the count, and tells it again for a later request", { timeout: 5000 }, async () => {
+  const child = agent(81), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA, [], { live: waiting(child, 1).live })])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("deliver").length ? true : undefined)
+  const [notice] = sent("deliver")
+  assert.equal(notice!.hostId, parentA.hostId)
+  assert.equal(notice!.payload.parentAgentId, parentA.agentId)
+  assert.match(String(notice!.payload.label), /^\[Agency child [0-9a-f]{8} · climate-agency-0001 · needs approval\]$/)
+  assert.match(String(notice!.payload.text), /waiting for 1 permission approval on climate-agency-0001/)
+  coordinator.tick()
+  coordinator.changed(boxId(1))
+  await pause(30)
+  assert.equal(sent("deliver").length, 1)
+  assert.equal((await listOf(coordinator, parentA))[0]!.pendingApprovals, 1)
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 0)])
+  coordinator.changed(boxId(1))
+  await pause(20)
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("deliver").length === 2 ? true : undefined)
+})
+
+test("tells a busy parent about its child's approval once the parent is idle", { timeout: 5000 }, async () => {
+  let activity = "working"
+  const child = agent(82), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, coordinator, sent } = world(hosts, { activity: () => activity })
+  boxes.set(boxId(1), [view(child, parentA, [], { live: waiting(child, 1).live })])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("children").length ? true : undefined)
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  activity = "idle"
+  coordinator.tick()
+  await until(async () => sent("deliver").length === 1 ? true : undefined)
+})
+
 test("forgets a removed box", { timeout: 5000 }, async () => {
   const child = agent(70), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
   const { boxes, coordinator, sent } = world(hosts)
@@ -595,7 +649,7 @@ test("lists and cancels a child while its box is being created", { timeout: 5000
   const { coordinator, sent } = world(hosts, { pool: pool.pool })
   const childId = String((await coordinator.handle(start(parentA))).childId)
   await until(async () => pool.created.length ? true : undefined)
-  assert.deepEqual(await listOf(coordinator, parentA), [{ childId, box: pool.created[0]!, state: "creating", answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }])
+  assert.deepEqual(await listOf(coordinator, parentA), [{ childId, box: pool.created[0]!, state: "creating", pendingApprovals: 0, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }])
   assert.deepEqual(await listOf(coordinator, parentB), [])
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentA, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "BUSY" && error.message === "child " + childId + " is still starting")
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentB, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
