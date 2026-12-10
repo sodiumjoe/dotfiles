@@ -69,6 +69,18 @@ test("extension notifications do not publish session events or alter configurati
   assert.equal(f.events.length, 1)
 })
 
+test("auth status notifications before and after the session do not fail startup or publish events", async t => {
+  const f = fixture(t)
+  const status = { jsonrpc: "2.0", method: "auth/status_update", params: { state: "authenticated", accounts: [{ label: "Claude subscription", active: true }] } }
+  const started = f.start(); await f.requested
+  f.send(status)
+  await f.release({ sessionId: "fixture-session", configOptions: [option(false)] }); await started
+  f.send(status)
+  assert.deepEqual(f.events, [])
+  f.send(frame(text("live")))
+  assert.equal(f.events.length, 1)
+})
+
 test("unsupported extension requests receive a method error", async t => {
   const f = fixture(t)
   f.send({ jsonrpc: "2.0", id: "extension-request", method: "_auth/status_update", params: {} })
@@ -78,7 +90,7 @@ test("unsupported extension requests receive a method error", async t => {
 })
 
 for (const [name, invalid] of [
-  ["unknown core notification", { jsonrpc: "2.0", method: "auth/status_update", params: {} }],
+  ["unknown core notification", { jsonrpc: "2.0", method: "future/status_update", params: {} }],
   ["nonobject extension params", { jsonrpc: "2.0", method: "_auth/status_update", params: [] }],
   ["invalid extension metadata", { jsonrpc: "2.0", method: "_auth/status_update", params: { _meta: [] } }],
   ["extension notification with result", { jsonrpc: "2.0", method: "_auth/status_update", params: {}, result: {} }],

@@ -12,7 +12,6 @@ import { parseLaunchEnvironment, type LaunchEnvironment } from "./environment.js
 import { AgentError, agentFailure, type AgentRecordV3, type SessionStart, type AgentFailure, type LaunchSpec } from "./types.js"
 import type { JsonObject, SessionConfiguration } from "./session-config.js"
 const PARENT_WATCH = new URL("./parent-watch.js", import.meta.url).href
-const CLAUDE_PRELOAD = new URL("./claude-adapter-preload.js", import.meta.url).href
 
 export type OwnedAgentProcess = { initialize(signal: AbortSignal): Promise<ProviderSession>; request(method: string, params: JsonObject, signal?: AbortSignal): Promise<JsonObject>; notify(method: string, params: JsonObject): void; respond(id: string | number, result: JsonObject): Promise<void>; snapshot(): SessionConfiguration; cancelPrompt(): Promise<void>; record(): ManagedLaunchRecord; markActive(): void; cleanup(): Promise<void>; dispose(): void; discharged: Promise<void>; fault: Promise<AgentFailure> }
 export type AgentProcessSpec = Pick<LaunchSpec, "agentId" | "handlerGeneration" | "providerGeneration" | "launchAttemptId" | "cwd" | "limits">
@@ -144,7 +143,7 @@ export function createAgentProcess(input: { context: ProcessContext; spec: Agent
         if (!spawnOptions) throw new AgentError("STARTUP_FAILED")
         try {
           owned = spawnOwnedChild({ launchAttemptId: spec.launchAttemptId,
-            spawn: () => (dependencies.spawn ?? spawn)(process.execPath, ["--import", PARENT_WATCH, ...(contract.providerId === "claude-agent-acp" ? ["--import", CLAUDE_PRELOAD] : []), contract.entrypoint, ...spawnArgs ?? []], spawnOptions!),
+            spawn: () => (dependencies.spawn ?? spawn)(process.execPath, ["--import", PARENT_WATCH, contract.entrypoint, ...spawnArgs ?? []], spawnOptions!),
             onEvent: event => {
               if (event.kind === "error") processFailure("error", event.error)
               else processFailure(event.kind, undefined, event.code, event.signal)
