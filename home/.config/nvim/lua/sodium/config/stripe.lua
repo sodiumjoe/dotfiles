@@ -3,26 +3,17 @@ local utils = require("sodium.utils")
 local M = {}
 
 function M.setup_js_module_resolution()
-    vim.g.path = "."
     vim.o.suffixesadd = ".js"
-
-    vim.api.nvim_exec2(
-        [[
-  function! LoadMainNodeModule(fname)
-    let nodeModules = "./node_modules/"
-    let packageJsonPath = nodeModules . a:fname . "/package.json"
-
-    if filereadable(packageJsonPath)
-      return nodeModules . a:fname . "/" . json_decode(join(readfile(packageJsonPath))).main
-    else
-      return nodeModules . a:fname
-    endif
-  endfunction
-
-  set includeexpr=LoadMainNodeModule(v:fname)
-]],
-        {}
-    )
+    vim.o.includeexpr = function()
+        local module = "./node_modules/" .. vim.v.fname
+        local ok, package_json = pcall(function()
+            return vim.json.decode(table.concat(vim.fn.readfile(module .. "/package.json"), "\n"))
+        end)
+        if ok and type(package_json) == "table" and type(package_json.main) == "string" then
+            return module .. "/" .. package_json.main
+        end
+        return module
+    end
 end
 
 local remote_stripe_dir = "/pay/src/"

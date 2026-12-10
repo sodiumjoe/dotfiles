@@ -16,7 +16,7 @@ return {
             line_nr_autocmd("FileType", {
                 pattern = no_number,
                 callback = function()
-                    vim.opt_local.number = false
+                    vim.wo[0][0].number = false
                 end,
             })
             line_nr_autocmd({ "BufNewFile", "BufRead", "BufEnter" }, {
@@ -27,14 +27,14 @@ return {
                         return
                     end
                     if vim.tbl_contains(no_number, bo_ft) then
-                        vim.opt_local.number = false
+                        vim.wo[0][0].number = false
                         return
                     end
                     local ft = vim.filetype.match({ buf = 0 })
                     if ft == nil then
-                        vim.opt_local.number = false
+                        vim.wo[0][0].number = false
                     else
-                        vim.opt_local.number = true
+                        vim.wo[0][0].number = true
                     end
                 end,
             })
@@ -43,13 +43,13 @@ return {
             cursorline_autocomd({ "VimEnter", "WinEnter", "BufWinEnter" }, {
                 pattern = "*",
                 callback = function()
-                    vim.opt_local.cursorline = true
+                    vim.wo[0][0].cursorline = true
                 end,
             })
             cursorline_autocomd({ "WinLeave" }, {
                 pattern = "*",
                 callback = function()
-                    vim.opt_local.cursorline = false
+                    vim.wo[0][0].cursorline = false
                 end,
             })
         end,

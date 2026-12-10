@@ -12,10 +12,10 @@ o.splitbelow = true
 o.splitright = true
 o.joinspaces = false
 o.clipboard = [[unnamedplus]]
-o.shortmess = [[aoOtIF]]
-o.completeopt = [[menu,menuone,noselect,preview]]
+o.shortmess = { "a", "o", "O", "t", "I", "F" }
+o.completeopt = { "menu", "menuone", "noselect", "preview" }
 o.modeline = false
-o.sessionoptions = [[buffers,curdir,folds,help,tabpages,winsize,terminal]]
+o.sessionoptions = { "buffers", "curdir", "folds", "help", "tabpages", "winsize", "terminal" }
 
 o.infercase = true
 o.smartcase = true
@@ -24,7 +24,7 @@ o.inccommand = [[split]]
 
 if utils.is_executable("rg") then
     o.grepprg = [[rg --vimgrep --no-heading -S]]
-    o.grepformat = [[%f:%l:%c:%m,%f:%l:%m]]
+    o.grepformat = { "%f:%l:%c:%m", "%f:%l:%m" }
 end
 
 o.showtabline = 0
@@ -35,11 +35,20 @@ o.expandtab = true
 o.scrolloff = 5
 o.updatetime = 250
 g.showmode = false
-o.diffopt = [[internal,filler,closeoff,indent-heuristic,inline:char,linematch:40,algorithm:patience,vertical]]
-o.guicursor = [[n-v-sm:block-Cursor,i-c-ci-ve:ver25,r-cr-o:hor20]]
+o.diffopt = {
+    "internal",
+    "filler",
+    "closeoff",
+    "indent-heuristic",
+    "inline:char",
+    "linematch:40",
+    "algorithm:patience",
+    "vertical",
+}
+o.guicursor = { "n-v-sm:block-Cursor", "i-c-ci-ve:ver25", "r-cr-o:hor20" }
 o.signcolumn = [[number]]
 w.breakindent = true
-g.fillchars = [[vert:│,eob:⌁]]
+g.fillchars = { vert = "│", eob = "⌁" }
 g.splitkeep = "screen"
 o.winborder = "rounded"
 
