@@ -547,20 +547,7 @@ return {
             return ""
         end
 
-        local function notify_agent(reason)
-            local notify = vim.fn.expand("$HOME/.claude/hooks/notify-on-idle.sh")
-            if vim.fn.executable(notify) ~= 1 then
-                return
-            end
-
-            vim.fn.jobstart({ notify }, {
-                detach = true,
-                env = {
-                    NOTIFY_AGENT_NAME = "Agent",
-                    NOTIFY_REASON = reason,
-                },
-            })
-        end
+        local notify_agent = utils.notify_agent
 
         local function notify_agent_response_complete()
             notify_agent("is waiting for input")

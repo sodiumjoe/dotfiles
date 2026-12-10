@@ -37,7 +37,7 @@ else
   MSG="$APP_NAME $REASON on $ORIGIN"
 fi
 
-if [ -n "$PANE" ] && [ ! -f "$BOX_TYPE_FILE" ]; then
+if [ -z "${NOTIFY_ALWAYS:-}" ] && [ -n "$PANE" ] && [ ! -f "$BOX_TYPE_FILE" ]; then
   WINDOW_ACTIVE=$(tmux display-message -p -t "$PANE" '#{window_active}' 2>/dev/null)
   PANE_ACTIVE=$(tmux display-message -p -t "$PANE" '#{pane_active}' 2>/dev/null)
 

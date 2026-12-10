@@ -333,8 +333,9 @@ end
 
 local function restore_draft(manager, draft)
     local buffer = manager.widget.buf_nrs.input
-    if type(draft.input) == "string" and vim.api.nvim_buf_is_valid(buffer)
-        and table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n") == "" then
+    local restored = type(draft.input) == "string" and vim.api.nvim_buf_is_valid(buffer)
+        and table.concat(vim.api.nvim_buf_get_lines(buffer, 0, -1, false), "\n") == ""
+    if restored then
         vim.api.nvim_buf_set_lines(buffer, 0, -1, false, vim.split(draft.input, "\n", { plain = true }))
     end
     local present = manager.code_selection:get_selections()
@@ -354,6 +355,7 @@ local function restore_draft(manager, draft)
         manager.file_list:add(file)
     end
     manager.diagnostics_list:add_many(draft.diagnostics)
+    return restored
 end
 
 local function settle_prompt(manager, submission, admission, err)
@@ -534,6 +536,47 @@ function Client:cancel_session(id, handlers)
     self:_send_notification("agency/detach", { sessionId = id })
 end
 
+local AGENT_OUTPUT = { agent_message_chunk = true, agent_thought_chunk = true, tool_call = true, tool_call_update = true, plan = true }
+
+local function warning_text(update)
+    local claude = type(update._meta) == "table" and update._meta.claudeCode
+    local content = update.content
+    if update.sessionUpdate ~= "agent_message_chunk" or type(claude) ~= "table" or claude.kind ~= "informational"
+        or claude.level ~= "warning" or type(content) ~= "table" or type(content.text) ~= "string" then
+        return nil
+    end
+    local text = ("\n" .. content.text):gsub("\n[ \t]*>[ \t]?", "\n"):gsub("%*%*Warning:%*%*[ \t]*", "")
+    return vim.trim(text)
+end
+
+local function observe_output(manager, update)
+    if not AGENT_OUTPUT[update.sessionUpdate] then
+        return
+    end
+    local admission = manager._agency_admissions and manager._agency_admissions[manager._agency_local_submission]
+    local blocked = admission ~= nil and not admission.output
+    if admission then
+        admission.output = true
+    end
+    local text = warning_text(update)
+    if not text then
+        return
+    end
+    vim.schedule(function()
+        if manager._destroyed then
+            return
+        end
+        if not blocked then
+            vim.notify("Agency: " .. text, vim.log.levels.WARN)
+            return
+        end
+        local restored = admission.draft and restore_draft(manager, admission.draft)
+        vim.notify("Agency: the prompt was blocked before Claude saw it" .. (restored and " and is back in the input" or "")
+            .. ". " .. text, vim.log.levels.WARN)
+        require("sodium.utils").notify_agent("had its prompt blocked", true)
+    end)
+end
+
 function Client:__handle_session_update(params)
     local update = type(params) == "table" and params.update
     local handlers = type(update) == "table" and type(params.sessionId) == "string" and self.subscribers[params.sessionId]
@@ -549,6 +592,10 @@ function Client:__handle_session_update(params)
     if update.sessionUpdate == "user_message_chunk" and type(meta.submissionId) == "string"
         and manager._agency_admissions and manager._agency_admissions[meta.submissionId] then
         return
+    end
+    local observed, failure = pcall(observe_output, manager, update)
+    if not observed then
+        failed("observe Agency output", failure)
     end
     if not Stream.mergeable(update) then
         return ACPClient.__handle_session_update(self, params)
@@ -621,7 +668,7 @@ function Client:send_prompt(id, prompt, callback)
         end
     end
     local admission = { accepted = false, entries = staged, draft = draft, binding = vim.deepcopy(manager._agency_binding),
-        unavailable = manager._agency_unavailable == true }
+        unavailable = manager._agency_unavailable == true, output = false }
     manager._agency_admissions = manager._agency_admissions or {}
     manager._agency_admissions[submission] = admission
     local function reply(result, err)

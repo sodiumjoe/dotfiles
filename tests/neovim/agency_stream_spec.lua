@@ -544,6 +544,44 @@ describe("Agency live rendering", function()
         vim.api.nvim_buf_delete(scratch, { force = true })
     end)
 
+    local function capture_warnings()
+        local utils, notify = require("sodium.utils"), vim.notify
+        local seen = { messages = {}, desktop = {} }
+        local notify_agent = utils.notify_agent
+        vim.notify = function(message, level) seen.messages[#seen.messages + 1] = { message = message, level = level } end
+        utils.notify_agent = function(reason, always) seen.desktop[#seen.desktop + 1] = { reason = reason, always = always } end
+        seen.restore = function() vim.notify, utils.notify_agent = notify, notify_agent end
+        return seen
+    end
+    local function warning(text)
+        return chunk("\n\n> **Warning:** " .. text .. "\n\n", { _meta = { claudeCode = { kind = "informational", level = "warning" } } })
+    end
+
+    it("puts a prompt that a hook blocks before Claude sees it back in the input and notifies past the focus check", function()
+        local seen = capture_warnings()
+        submit({ "summarize the logs" })
+        assert.are.same({ "" }, input_lines())
+        deliver(warning("UserPromptSubmit operation blocked by hook: Spend alert: this session has used $536.94."))
+        f.flush()
+        seen.restore()
+        assert.are.same({ "summarize the logs" }, input_lines())
+        assert.are.same({ { reason = "had its prompt blocked", always = true } }, seen.desktop)
+        assert.are.equal(vim.log.levels.WARN, seen.messages[1].level)
+        assert.are.equal("Agency: the prompt was blocked before Claude saw it and is back in the input. UserPromptSubmit operation blocked by hook: Spend alert: this session has used $536.94.", seen.messages[1].message)
+    end)
+
+    it("only reports a warning that arrives after Claude has answered", function()
+        local seen = capture_warnings()
+        submit({ "summarize the logs" })
+        deliver(chunk("Here is the summary."))
+        deliver(warning("Stop hook blocked continuation."))
+        f.flush()
+        seen.restore()
+        assert.are.same({ "" }, input_lines())
+        assert.are.same({}, seen.desktop)
+        assert.are.same({ { message = "Agency: Stop hook blocked continuation.", level = vim.log.levels.WARN } }, seen.messages)
+    end)
+
     it("leaves the input untouched when a prompt is rejected under a binding it no longer holds", function()
         local calls = controller()
         f.manager.file_list:add(vim.env.DOTFILES_TEST_ROOT .. "/README.md")
