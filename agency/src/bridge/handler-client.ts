@@ -14,7 +14,7 @@ export async function connectHandlerBridge(input: { root: string; hostId: string
     const hello = await peer.ready
     if (hello.hostId !== input.hostId) bridgeError("HOST_IDENTITY_CHANGED")
     if (hello.handlerGeneration !== input.handlerGeneration) bridgeError("STALE_HANDLER")
-    if (hello.nodeVersion !== "v24.13.0") bridgeError("UNSUPPORTED_RUNTIME")
+    if (hello.nodeVersion !== process.version) bridgeError("UNSUPPORTED_RUNTIME")
     return { ...peer, request: (channel: string, payload: unknown, options?: import("./codec.js").RequestOptions) => requestBridgeRead(peer, channel, payload, options) }
   } catch (error) { peer.close(); socket.destroy(); throw error }
   finally { clearTimeout(timer) }

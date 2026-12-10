@@ -127,9 +127,10 @@ else
 fi
 
 (
-  agency_node_bin="${NODENV_ROOT:-$HOME/.nodenv}/versions/24.13.0/bin"
+  agency_node_version=$(cat .node-version) || exit 1
+  agency_node_bin="${NODENV_ROOT:-$HOME/.nodenv}/versions/$agency_node_version/bin"
   if [ ! -x "$agency_node_bin/node" ]; then
-    echo "bootstrap.sh: Agency requires Node 24.13.0; install it with 'nodenv install 24.13.0'" >&2
+    echo "bootstrap.sh: Agency requires Node $agency_node_version; install it with 'nodenv install $agency_node_version'" >&2
     exit 1
   fi
   export PATH="$agency_node_bin:$PATH"

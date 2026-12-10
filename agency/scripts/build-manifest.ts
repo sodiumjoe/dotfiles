@@ -31,7 +31,8 @@ export async function publishBuildManifest(root: string, manifest: BuildManifest
 }
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const root = fileURLToPath(new URL("../../", import.meta.url))
-  if (process.version !== "v24.13.0") throw new Error("NODE_VERSION")
+  const pinned = (await readFile(join(root, "../.node-version"), "utf8")).trim(), engines = JSON.parse(await readFile(join(root, "package.json"), "utf8")).engines?.node
+  if (process.version !== "v" + pinned || engines !== pinned) throw new Error("NODE_VERSION")
   const sourceRevision = (await promisify(execFile)("git", ["rev-parse", "HEAD"], { cwd: root, timeout: 5000 })).stdout.trim()
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(sourceRevision)) throw new Error("BUILD_REVISION")
   await publishBuildManifest(root, { ...await captureBuildManifest(root), sourceRevision })

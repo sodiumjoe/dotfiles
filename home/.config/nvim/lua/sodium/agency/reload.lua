@@ -157,9 +157,16 @@ function M.run(opts)
         end))
     end
     local function build()
-        local node = deps.node or (vim.env.NODENV_ROOT or (vim.env.HOME .. "/.nodenv")) .. "/versions/24.13.0/bin"
+        local node = deps.node
+        local version = "the version in .node-version"
+        if not node then
+            local ok, lines = pcall(vim.fn.readfile, root .. "/.node-version", "", 1)
+            version = ok and vim.trim(lines[1] or "") or ""
+            if version == "" then finish("build failed: cannot read " .. root .. "/.node-version"); return end
+            node = (vim.env.NODENV_ROOT or (vim.env.HOME .. "/.nodenv")) .. "/versions/" .. version .. "/bin"
+        end
         local npm = node .. "/npm"
-        if vim.fn.executable(npm) ~= 1 then finish("build failed: " .. npm .. " is not executable; install Node 24.13.0 with nodenv"); return end
+        if vim.fn.executable(npm) ~= 1 then finish("build failed: " .. npm .. " is not executable; install Node " .. version .. " with nodenv"); return end
         stage("Building Agency")
         local system = deps.system or vim.system
         system({ npm, "--prefix", root .. "/agency", "run", "build" }, { text = true, timeout = 600000, env = { PATH = node .. ":" .. (vim.env.PATH or "") } }, vim.schedule_wrap(guard(function(result)
