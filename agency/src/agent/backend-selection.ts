@@ -11,7 +11,7 @@ export function backendChoice(backend: Backend, contract: LaunchContract, listin
 function choice(backend: Backend, contract: LaunchContract, available: Model[], discovery: string, discoveryError: string | null): JsonObject {
   const setting = (id: string, name: string, kind: string, values: string[]): JsonObject => ({ id, name, kind, values: values.map(value => ({ value, name: value })) })
   const codex = backend.id === "codex-acp"
-  const nativeConfiguration = codex || contract.id === "claude-agent-acp-0.117" && contract.adapterVersion === "0.117.0"
+  const nativeConfiguration = codex || contract.id === "claude-agent-acp-0.115" && contract.adapterVersion === "0.115.1"
   const modes = codex && contract.id === "codex-acp-2.6" && contract.adapterVersion === "2.6.0"
     ? [setting("mode", "Mode", "config", ["read-only", "agent", "agent-full-access"])] : []
   const models = available.map(model => {
@@ -24,7 +24,7 @@ function choice(backend: Backend, contract: LaunchContract, available: Model[], 
 }
 
 export function namedSettings(contract: LaunchContract, model?: string, mode?: string): RequestedSettings {
-  const native = contract.providerId === "codex-acp" || contract.id === "claude-agent-acp-0.117" && contract.adapterVersion === "0.117.0"
+  const native = contract.providerId === "codex-acp" || contract.id === "claude-agent-acp-0.115" && contract.adapterVersion === "0.115.1"
   const values: Record<string, string> = {}
   if (model !== undefined && native) values[contract.modelOption] = model
   if (mode !== undefined && native && contract.modeOption) values[contract.modeOption] = mode

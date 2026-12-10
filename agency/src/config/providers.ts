@@ -127,7 +127,7 @@ export async function sdkEntry(profile: ProviderProfile): Promise<string> {
   if (bytes === null) invalid(profile.sdkPackageJson + " does not exist")
   const metadata = object(decodeJson(bytes, profile.sdkPackageJson)), main = text(metadata.main)
   if (metadata.name !== "@anthropic-ai/claude-agent-sdk") invalid(profile.sdkPackageJson + " is not @anthropic-ai/claude-agent-sdk")
-  if (!["0.3.232", "0.3.321", "0.3.337", "0.3.341"].includes(text(metadata.version))) throw new CatalogError("UNSUPPORTED_PROVIDER_VERSION")
+  if (!["0.3.232", "0.3.321", "0.3.337"].includes(text(metadata.version))) throw new CatalogError("UNSUPPORTED_PROVIDER_VERSION")
   if (!/^[a-zA-Z0-9_.-]+\.m?js$/.test(main)) invalid()
   const entry = join(dirname(profile.sdkPackageJson), main)
   await fileIdentity(entry)
