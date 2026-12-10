@@ -77,13 +77,6 @@ function M.run(opts)
         if #failed > 0 then parts[#parts + 1] = #failed .. " agent" .. (#failed == 1 and "" or "s") .. " not restored (" .. table.concat(failed, ", ") .. ")" end
         notify("Agency reload: " .. table.concat(parts, " · "), vim.log.levels.INFO, progress)
     end
-    local function guard(fn)
-        return function(...)
-            local args = { n = select("#", ...), ... }
-            local ok, err = xpcall(function() return fn(unpack(args, 1, args.n)) end, debug.traceback)
-            if not ok then finish("internal error: " .. tostring(err)) end
-        end
-    end
     local function collect(result)
         for _, agent in ipairs(result and result.agents or {}) do
             if agent.outcome == "failed" then
@@ -92,16 +85,43 @@ function M.run(opts)
             end
         end
     end
-    local function rebind()
-        local api = require("sodium.agency").setup()
-        stage("Rebinding sessions")
-        api.page({}, guard(function(page_err, page)
-            if page_err then finish("could not list agents: " .. (page_err.message or page_err.code)); return end
-            require("sodium.agency.rebind").run(page.agents, { reconnect = deps.reconnect }, guard(function(summary)
-                if summary.timed_out then finish("the editor did not reconnect to the Handler; reopen sessions with <leader>af"); return end
-                finish(require("sodium.agency.rebind").describe(summary))
-            end))
-        end))
+    local function command(argv, options) return vim.async.await(3, client.command, argv, options) end
+    local function expected_digest() return manifest_digest(root .. "/agency/dist/build-manifest.json") end
+    local function build()
+        local node = deps.node
+        local version = "the version in .node-version"
+        if not node then
+            local ok, lines = pcall(vim.fn.readfile, root .. "/.node-version", "", 1)
+            version = ok and vim.trim(lines[1] or "") or ""
+            if version == "" then return "build failed: cannot read " .. root .. "/.node-version" end
+            node = (vim.env.NODENV_ROOT or (vim.env.HOME .. "/.nodenv")) .. "/versions/" .. version .. "/bin"
+        end
+        local npm = node .. "/npm"
+        if vim.fn.executable(npm) ~= 1 then return "build failed: " .. npm .. " is not executable; install Node " .. version .. " with nodenv" end
+        stage("Building Agency")
+        local system = deps.system or vim.system
+        local result = vim.async.await(function(done)
+            return system({ npm, "--prefix", root .. "/agency", "run", "build" }, { text = true, timeout = 600000, env = { PATH = node .. ":" .. (vim.env.PATH or "") } }, vim.schedule_wrap(done))
+        end)
+        if result.code ~= 0 then return "build failed:\n" .. tail((result.stdout or "") .. "\n" .. (result.stderr or "")) end
+        parts[#parts + 1] = "built"
+    end
+    local function restart()
+        stage("Restarting the Agency Handler; it waits up to 5 minutes for running turns")
+        local err, envelope = command({ "restart", "--timeout", "300" }, { timeout_ms = 1800000 })
+        if err and (err.code == "BUSY" or err.code == "INVALID_PROTOCOL") then return "busy", err end
+        if not err then
+            parts[#parts + 1] = "Handler restarted"
+            collect(envelope.result)
+            return "restarted"
+        end
+        parts[#parts + 1] = "Handler restart failed: " .. (err.message or err.code)
+        retry = "run :AgencyReload again to finish the restart"
+        local status_err, status = command({ "status" }, {})
+        local running = not status_err and status and status.result and status.result.distDigest
+        if status_err or type(running) == "string" and running == expected_digest() then return "restarted" end
+        parts[#parts + 1] = "Lua was not reloaded because the old Handler is still running"
+        return "old"
     end
     local function reload()
         local config = deps.config or vim.fn.stdpath("config")
@@ -113,69 +133,49 @@ function M.run(opts)
         end
         local ok, err, rollback_err = M.reload_modules(deps)
         if not ok and rollback_err then
-            finish("Lua reload failed: " .. tostring(err) .. "; restoring the previous Lua also failed: " .. tostring(rollback_err) .. "; restart Neovim")
-            return
+            return "Lua reload failed: " .. tostring(err) .. "; restoring the previous Lua also failed: " .. tostring(rollback_err) .. "; restart Neovim"
         end
-        if not ok then finish("Lua reload failed and was rolled back: " .. tostring(err)); return end
+        if not ok then return "Lua reload failed and was rolled back: " .. tostring(err) end
         parts[#parts + 1] = "reloaded Lua"
-        rebind()
     end
-    local function expected_digest() return manifest_digest(root .. "/agency/dist/build-manifest.json") end
-    local function recover()
-        client.command({ "status" }, {}, guard(function(err, envelope)
-            local running = not err and envelope and envelope.result and envelope.result.distDigest
-            if err or type(running) == "string" and running == expected_digest() then reload(); return end
-            parts[#parts + 1] = "Lua was not reloaded because the old Handler is still running"
-            rebind()
-        end))
+    local function rebind()
+        local api = require("sodium.agency").setup()
+        stage("Rebinding sessions")
+        local page_err, page = vim.async.await(2, api.page, {})
+        if page_err then return "could not list agents: " .. (page_err.message or page_err.code) end
+        local Rebind = require("sodium.agency.rebind")
+        local summary = vim.async.await(3, Rebind.run, page.agents, { reconnect = deps.reconnect })
+        if summary.timed_out then return "the editor did not reconnect to the Handler; reopen sessions with <leader>af" end
+        return Rebind.describe(summary)
     end
-    local function restart()
-        stage("Restarting the Agency Handler; it waits up to 5 minutes for running turns")
-        client.command({ "restart", "--timeout", "300" }, { timeout_ms = 1800000 }, guard(function(err, envelope)
-            if err and (err.code == "BUSY" or err.code == "INVALID_PROTOCOL") then
+    local function steps()
+        local failure = build()
+        if failure then return failure end
+        local err, envelope = command({ "status" }, {})
+        if err then return "status failed: " .. (err.message or err.code) end
+        local running, handler = envelope.result.distDigest, "unchanged"
+        if opts.force or type(running) ~= "string" or running ~= expected_digest() then
+            local busy
+            handler, busy = restart()
+            if handler == "busy" then
                 vim.g.agency_reload_running = nil
-                notify("Agency reload: " .. (err.message or "agents are busy") .. "; nothing was reloaded", vim.log.levels.INFO, progress)
-                return
+                notify("Agency reload: " .. (busy.message or "agents are busy") .. "; nothing was reloaded", vim.log.levels.INFO, progress)
+                return false
             end
-            if err then
-                parts[#parts + 1] = "Handler restart failed: " .. (err.message or err.code)
-                retry = "run :AgencyReload again to finish the restart"
-                recover()
-                return
-            end
-            parts[#parts + 1] = "Handler restarted"
-            collect(envelope.result)
-            reload()
-        end))
-    end
-    local function check()
-        client.command({ "status" }, {}, guard(function(err, envelope)
-            if err then finish("status failed: " .. (err.message or err.code)); return end
-            local running = envelope.result.distDigest
-            if opts.force or type(running) ~= "string" or running ~= expected_digest() then restart()
-            else parts[#parts + 1] = "Handler unchanged"; reload() end
-        end))
-    end
-    local function build()
-        local node = deps.node
-        local version = "the version in .node-version"
-        if not node then
-            local ok, lines = pcall(vim.fn.readfile, root .. "/.node-version", "", 1)
-            version = ok and vim.trim(lines[1] or "") or ""
-            if version == "" then finish("build failed: cannot read " .. root .. "/.node-version"); return end
-            node = (vim.env.NODENV_ROOT or (vim.env.HOME .. "/.nodenv")) .. "/versions/" .. version .. "/bin"
+        else
+            parts[#parts + 1] = "Handler unchanged"
         end
-        local npm = node .. "/npm"
-        if vim.fn.executable(npm) ~= 1 then finish("build failed: " .. npm .. " is not executable; install Node " .. version .. " with nodenv"); return end
-        stage("Building Agency")
-        local system = deps.system or vim.system
-        system({ npm, "--prefix", root .. "/agency", "run", "build" }, { text = true, timeout = 600000, env = { PATH = node .. ":" .. (vim.env.PATH or "") } }, vim.schedule_wrap(guard(function(result)
-            if result.code ~= 0 then finish("build failed:\n" .. tail((result.stdout or "") .. "\n" .. (result.stderr or ""))); return end
-            parts[#parts + 1] = "built"
-            check()
-        end)))
+        if handler ~= "old" then
+            failure = reload()
+            if failure then return failure end
+        end
+        return rebind()
     end
-    guard(build)()
+    vim.async.run(function()
+        local ok, message = xpcall(steps, debug.traceback)
+        if not ok then message = "internal error: " .. tostring(message) end
+        if message ~= false then finish(message) end
+    end)
 end
 
 return M
