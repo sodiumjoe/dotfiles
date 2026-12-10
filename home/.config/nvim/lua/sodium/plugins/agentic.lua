@@ -547,7 +547,9 @@ return {
             return ""
         end
 
-        local notify_agent = utils.notify_agent
+        local function notify_agent(reason)
+            require("sodium.agency").notify_agent(reason)
+        end
 
         local function notify_agent_response_complete()
             notify_agent("is waiting for input")

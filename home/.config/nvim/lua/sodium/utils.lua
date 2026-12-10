@@ -183,19 +183,4 @@ function M.virtual_lines_format(diagnostic)
     return icon .. source .. table.concat(lines, "\n")
 end
 
-function M.notify_agent(reason, always)
-    local notify = vim.fn.expand("$HOME/.claude/hooks/notify-on-idle.sh")
-    if vim.fn.executable(notify) ~= 1 then
-        return
-    end
-    vim.fn.jobstart({ notify }, {
-        detach = true,
-        env = {
-            NOTIFY_AGENT_NAME = "Agent",
-            NOTIFY_REASON = reason,
-            NOTIFY_ALWAYS = always and "1" or nil,
-        },
-    })
-end
-
 return M

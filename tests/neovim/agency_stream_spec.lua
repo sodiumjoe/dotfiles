@@ -545,7 +545,7 @@ describe("Agency live rendering", function()
     end)
 
     local function capture_warnings()
-        local utils, notify = require("sodium.utils"), vim.notify
+        local utils, notify = require("sodium.agency"), vim.notify
         local seen = { messages = {}, desktop = {} }
         local notify_agent = utils.notify_agent
         vim.notify = function(message, level) seen.messages[#seen.messages + 1] = { message = message, level = level } end

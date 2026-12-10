@@ -418,4 +418,18 @@ end
 for _, name in ipairs({ "current", "new", "settings", "open", "attach", "restore", "detach", "cancel", "stop", "roster",
     "add_context", "add_diagnostics", "submit_text" }) do M[name] = function(...) return M.setup()[name](...) end end
 function M.view_for_buffer(buf) return controller and controller.view_for_buffer(buf) end
+function M.notify_agent(reason, always)
+    local notify = vim.fn.expand("$HOME/.claude/hooks/notify-on-idle.sh")
+    if vim.fn.executable(notify) ~= 1 then
+        return
+    end
+    vim.fn.jobstart({ notify }, {
+        detach = true,
+        env = {
+            NOTIFY_AGENT_NAME = "Agent",
+            NOTIFY_REASON = reason,
+            NOTIFY_ALWAYS = always and "1" or nil,
+        },
+    })
+end
 return M

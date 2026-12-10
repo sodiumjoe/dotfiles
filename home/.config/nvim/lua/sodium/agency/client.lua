@@ -573,7 +573,7 @@ local function observe_output(manager, update)
         local restored = admission.draft and restore_draft(manager, admission.draft)
         vim.notify("Agency: the prompt was blocked before Claude saw it" .. (restored and " and is back in the input" or "")
             .. ". " .. text, vim.log.levels.WARN)
-        require("sodium.utils").notify_agent("had its prompt blocked", true)
+        require("sodium.agency").notify_agent("had its prompt blocked", true)
     end)
 end
 
