@@ -291,11 +291,15 @@ function M.cycle()
         release()
     elseif state == "document" then
         local elsewhere = manager.widget:is_open()
-        require("agentic.session_registry").show_session(manager.session_key)
+        require("agentic.session_registry").show_session(manager.session_key, { focus_prompt = false })
         if elsewhere then
             M.resize()
         elseif manager.widget:get_visible_tab_id() == vim.api.nvim_get_current_tabpage() then
             close_documents()
+        end
+        local input = manager.widget.win_nrs.input
+        if input and vim.api.nvim_win_is_valid(input) and vim.api.nvim_win_get_tabpage(input) == vim.api.nvim_get_current_tabpage() then
+            vim.api.nvim_set_current_win(input)
         end
     end
 end
