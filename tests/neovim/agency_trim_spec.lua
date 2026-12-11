@@ -403,6 +403,68 @@ describe("Agency chat trimming", function()
         assert.is_true(#after < Trim.TARGET)
     end)
 
+    it("writes only the tail of a long reattach replay below the pinned first prompt, before later live output", function()
+        local control = require("fixtures.agency_control")
+        local start = #f.frames
+        local manager = require("sodium.agency").open(control.agent(control.target_b))
+        f.flush()
+        local frame
+        for i = start + 1, #f.frames do
+            if f.frames[i].method == "session/load" then
+                frame = f.frames[i]
+            end
+        end
+        local id = frame.params.sessionId
+        for i = 1, 30 do
+            deliver(chunk("question " .. i, "user_message_chunk"), true, id)
+            deliver(chunk(answer(i, 2)), true, id)
+        end
+        local buf = manager.message_writer.bufnr
+        local most = vim.api.nvim_buf_line_count(buf)
+        vim.api.nvim_buf_attach(buf, false, {
+            on_lines = function(_, changed)
+                most = math.max(most, vim.api.nvim_buf_line_count(changed))
+            end,
+        })
+        f.client:_handle_message({
+            id = frame.id,
+            result = {
+                sessionId = id,
+                _meta = {
+                    agency = {
+                        version = 1,
+                        binding = control.target_b,
+                        backendId = "codex-acp",
+                        configuration = { configOptions = {}, availableCommands = {} },
+                    },
+                },
+            },
+        })
+        deliver(chunk("live after reply"), false, id)
+        f.flush()
+        local after = lines(buf)
+        local row = Trim.marker_row(buf)
+        assert.is_true(vim.b[buf].agency_pinned)
+        assert.are.equal(MARKER, after[row + 1])
+        assert.is_true(find(after, "question 1") <= row)
+        assert.is_nil(find(after, "question 2"))
+        assert.is_true(find(after, "question 30") > row + 1)
+        local live
+        for index, line in ipairs(after) do
+            if line:find("live after reply", 1, true) then
+                live = index
+            end
+        end
+        assert.is_true(live > find(after, "question 30"))
+        assert.is_true(find(after, "answer 30.1") > find(after, "question 30"))
+        assert.is_true(is_header(after[row + 2]))
+        local first = tonumber(after[row + 4]:match("^question (%d+)$"))
+        assert.is_true(first > 1)
+        assert.is_true(find(after, "answer " .. first .. ".1") > row + 4)
+        assert.are.equal(1, markers(after))
+        assert.is_true(most < Trim.TARGET)
+    end)
+
     it("pins nothing when an idle state arrives before a reattach reports truncated history", function()
         local control = require("fixtures.agency_control")
         local start = #f.frames
@@ -421,7 +483,7 @@ describe("Agency chat trimming", function()
         end
         f.flush()
         local buf = manager.message_writer.bufnr
-        assert.is_true(#lines(buf) > Trim.LIMIT)
+        assert.is_nil(find(lines(buf), "question 1"))
         f.client:_handle_message({
             method = "agency/session_state",
             params = { sessionId = id, binding = control.target_b, turnId = "t8", state = "idle" },

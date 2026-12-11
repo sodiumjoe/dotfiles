@@ -154,6 +154,97 @@ local function bound(writer, bufnr)
     return limit
 end
 
+local CONTENT = { user_message_chunk = true, agent_message_chunk = true, agent_thought_chunk = true, tool_call = true, tool_call_update = true, plan = true }
+
+local function kind(entry)
+    return entry.params.update.sessionUpdate
+end
+
+local function weight(entry)
+    local text = entry.fragments and table.concat(entry.fragments) or vim.json.encode(entry.params.update)
+    local _, lines = text:gsub("\n", "")
+    local _, escaped = text:gsub("\\n", "")
+    return lines + escaped + math.ceil(#text / 80) + 4
+end
+
+function M.replay_tail(entries, pin)
+    local starts, suffix, total = {}, {}, 0
+    for i = #entries, 1, -1 do
+        if CONTENT[kind(entries[i])] then
+            total = total + weight(entries[i])
+        end
+        suffix[i] = total
+    end
+    for i, entry in ipairs(entries) do
+        if kind(entry) == "user_message_chunk" and (i == 1 or kind(entries[i - 1]) ~= "user_message_chunk") then
+            starts[#starts + 1] = i
+        end
+    end
+    if total <= M.LIMIT or #starts < 2 then
+        return entries, nil
+    end
+    local first, last = starts[1], starts[1]
+    while entries[last + 1] and kind(entries[last + 1]) == "user_message_chunk" do
+        last = last + 1
+    end
+    local pinned = pin and suffix[first] - (suffix[last + 1] or 0) or 0
+    if pinned >= M.TARGET / 2 then
+        pin, pinned = false, 0
+    end
+    local cut = starts[#starts]
+    for index = 2, #starts do
+        if pinned + 1 + suffix[starts[index]] < M.TARGET then
+            cut = starts[index]
+            break
+        end
+    end
+    local kept, pin_end = {}, nil
+    for i, entry in ipairs(entries) do
+        if i >= cut or not CONTENT[kind(entry)] or pin and i >= first and i <= last then
+            kept[#kept + 1] = entry
+            if pin and i == last then
+                pin_end = #kept
+            end
+        end
+    end
+    return kept, { pinned = pin and true or false, pin_end = pin_end }
+end
+
+function M.mark_replay(manager, cut)
+    local writer = manager.message_writer
+    local bufnr = writer and writer.bufnr
+    if not cut or not bufnr or not vim.api.nvim_buf_is_valid(bufnr) then
+        return
+    end
+    local start, finish = mark_row(bufnr, START), cut.pinned and mark_row(bufnr, END) or nil
+    if cut.pinned and not (start and finish) then
+        return
+    end
+    local top, header = finish and finish + 1 or 0, nil
+    for _, mark in ipairs(vim.api.nvim_buf_get_extmarks(bufnr, NS, 0, -1, {})) do
+        if mark[2] >= top and (not header or mark[2] < header) then
+            header = mark[2]
+        end
+    end
+    if not header then
+        return
+    end
+    local edited = require("agentic.utils.buf_helpers").with_modifiable(bufnr, function()
+        local levels = vim.bo[bufnr].undolevels
+        vim.bo[bufnr].undolevels = -1
+        vim.api.nvim_buf_set_lines(bufnr, top, header, false, { MARKER })
+        if cut.pinned and start > 0 then
+            vim.api.nvim_buf_set_lines(bufnr, 0, start, false, {})
+        end
+        vim.bo[bufnr].undolevels = levels
+        return true
+    end)
+    if edited then
+        vim.b[bufnr].agency_marker = true
+        vim.b[bufnr].agency_pinned = cut.pinned
+    end
+end
+
 function M.trim(manager, opts)
     local idle = opts and opts.idle
     local writer = manager.message_writer
