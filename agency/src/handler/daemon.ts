@@ -307,7 +307,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     })
     const remoteHosts = remotes
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
-    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()),
+    const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, generation: options.generation, hosts: () => remoteHosts.hosts(), activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()),
+      parentRow: parent => (parent.hostId === options.paths.hostKey ? servedCore.liveRows() : remoteHosts.hosts().find(value => value.hostId === parent.hostId)?.agents ?? []).find(row => row.agentId === parent.agentId) ?? null,
       parentSettings: async parent => {
         const rows = parent.hostId === options.paths.hostKey ? servedCore.liveRows() : object(await hosts.request({ hostId: parent.hostId, channel: "live-read", payload: { op: "agents" } }, AbortSignal.timeout(10000))).agents as RosterRow[] | undefined
         const found = Array.isArray(rows) ? rows.find(row => row.agentId === parent.agentId) : undefined

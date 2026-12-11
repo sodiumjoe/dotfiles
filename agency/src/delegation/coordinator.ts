@@ -1,12 +1,14 @@
 import { randomBytes, randomUUID } from "node:crypto"
 import { hash, id, keys, object, providerId, text, type ProviderId } from "../config/validate.js"
 import type { JsonObject } from "../agent/session-config.js"
+import { parsePermissionRef, permissionKey, type PermissionRef } from "../agent/permission-types.js"
 import type { RosterRow } from "../live/roster.js"
 import type { RemoteHost } from "../hosts/remote-rosters.js"
 import { RequestError } from "../live/errors.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
 import type { ChildView } from "./box.js"
 import type { ParentLink } from "./outbox.js"
+import { boundSet, parseParentOffer, type ChildOffer, type OfferSet, type ParentOffer } from "./offers.js"
 import { longText, validated } from "./requests.js"
 import { POOL_NAME, poolName, poolOrigin, UnreadyBox, type Pool, type PoolBox } from "./pool.js"
 
@@ -14,19 +16,23 @@ export { POOL_NAME } from "./pool.js"
 const IDLE_MS = 3600000, FAILURE_MS = 3600000, FAILURE_MISSES = 3, DELETE_AFTER_MS = 86400000, READY_MS = 600000, RECOVER_MS = 3600000, NO_BOX = "no free pool box"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, HOST = /^[0-9a-f]{64}$/
 const OLD_BOX_NOTE = "mode not inherited: the box runs an older build", OLD_POOL_BOX = "the pool box runs an Agency build without delegation modes; push the dotfiles and update the box"
-const ENTRY_STATES = ["answer", "failed", "interrupted"]
+const ENTRY_STATES = ["answer", "failed", "interrupted"], LATE_MS = 300000, UNSUPPORTED = "UNSUPPORTED_CAPABILITY"
 
 export type DelegateRequest =
   | { op: "start"; parent: ParentLink; parentName: string; depth: number; task: string; ref: string; remote: string; path: string; backendId?: ProviderId; model?: string; mode?: string }
   | { op: "ask"; parent: ParentLink; childId: string; text: string }
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
+  | { op: "decide"; parent: ParentLink; ref: PermissionRef; optionId: string }
 export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void }
 type Pending = { parent: ParentLink; box: string | null; hostId: string | null; state: "choosing" | "creating" | "starting"; cancelled: boolean }
 type Failure = { childId: string; parent: ParentLink; box: string | null; submissionId: string; text: string; state: string; at: number; misses: number }
 type Inherit = { backendId: ProviderId; mode: string }
 type ModeRecord = { modeSource: string; modeNote: string | null }
 type ModeNeed = "required" | "preferred" | "none"
+type BoxOffers = { generation: string | null; capable: boolean; children: Map<string, ChildOffer[]> }
+type Pushed = { keys: Set<string>; refs: Map<string, string>; ok: boolean }
+type Item = { key: string; boxId: string; offer: ParentOffer }
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
 
@@ -61,6 +67,12 @@ export function parseDelegateRequest(raw: unknown): DelegateRequest {
     if (value.op === "ask") { const parent = shape(["childId", "text"]); return { op: "ask", parent, childId: id(value.childId), text: longText(value.text, "text") } }
     if (value.op === "stop") { const parent = shape(["childId"]); return { op: "stop", parent, childId: id(value.childId) } }
     if (value.op === "list") return { op: "list", parent: shape([]) }
+    if (value.op === "decide") {
+      const parent = shape(["ref", "optionId"])
+      let ref: PermissionRef
+      try { ref = parsePermissionRef(value.ref) } catch { return invalid("invalid permission ref") }
+      return { op: "decide", parent, ref, optionId: text(value.optionId, 1024) }
+    }
     return invalid("unknown delegate operation")
   })
 }
@@ -80,12 +92,14 @@ export function parentActivity(parent: { hostId: string; agentId: string }, loca
   return rows?.find(value => value.agentId === parent.agentId)?.live?.activity ?? null
 }
 
-export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+export function createCoordinator(input: { hostId: string; generation: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentRow?(parent: ParentLink): RosterRow | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
   const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS, readyMs = input.readyMs ?? READY_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
   const marked = new Map<string, Set<string>>(), queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
   const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
   const modal = new Map<string, boolean>(), modes = new Map<string, ModeRecord>()
+  const offered = new Map<string, BoxOffers>(), firstSeen = new Map<string, number>(), pushed = new Map<string, Pushed>(), legacy = new Map<string, string | null>(), marks = new Map<string, string>()
+  let seq = 0
   const seen = new Map<string, boolean>(), epoch = new Map<string, number>(), fresh = new Map<string, number | undefined>(), idleSince = new Map<string, number>()
   let recoveredAt = now()
   const host = (hostId: string): RemoteHost | undefined => input.hosts().find(value => value.hostId === hostId)
@@ -96,13 +110,54 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
   const message = (error: unknown): string => error instanceof Error ? error.message : String(error)
   const same = (a: ParentLink, b: ParentLink): boolean => a.hostId === b.hostId && a.agentId === b.agentId
   const label = (childId: string, box: string | null, state: string, note = ""): string => "[Agency child " + childId.slice(0, 8) + " · " + (box ?? "no box") + " · " + state + note + "]"
+  const parentKey = (parent: ParentLink): string => parent.hostId + ":" + parent.agentId
+  const parentsOf = (views: ChildView[]): ParentLink[] => [...new Map(views.map(view => [parentKey(view.parent), view.parent])).values()]
+  const allParents = (): ParentLink[] => parentsOf([...cache.values()].flat())
+  const collect = (parent: ParentLink): Item[] => {
+    const items: Item[] = []
+    for (const [boxId, views] of cache) {
+      const known = offered.get(boxId)
+      if (!known || host(boxId)?.state !== "online") continue
+      const name = boxName(boxId)
+      for (const view of views) {
+        if (!same(view.parent, parent)) continue
+        for (const offer of known.children.get(view.childId) ?? []) {
+          if (offer.ref?.hostId !== boxId || offer.ref.target?.agentId !== view.childId) continue
+          try { items.push({ key: permissionKey(offer.ref), boxId, offer: parseParentOffer({ ...offer, childId: view.childId, box: name }) }) } catch {}
+        }
+      }
+    }
+    return items
+  }
+  const push = (parent: ParentLink, force: boolean): void => {
+    if (legacy.has(parent.hostId) || parent.hostId !== input.hostId && host(parent.hostId)?.state !== "online") return
+    const items = collect(parent), keys = new Set(items.map(item => item.key)), key = parentKey(parent), last = pushed.get(key)
+    if (!force && last?.ok && last.keys.size === keys.size && [...keys].every(value => last.keys.has(value))) return
+    const { offers, more } = boundSet(items.map(item => item.offer)), kept = new Set(offers)
+    const entry: Pushed = { keys, refs: new Map(items.filter(item => kept.has(item.offer)).map(item => [item.key, item.boxId])), ok: true }
+    pushed.set(key, entry)
+    const set: OfferSet = { parentAgentId: parent.agentId, generation: input.generation, seq: ++seq, offers, more }
+    input.request(parent.hostId, { op: "child-offer-set", set: set as unknown as JsonObject }).catch(error => {
+      entry.ok = false
+      if (message(error) !== UNSUPPORTED || legacy.has(parent.hostId)) return
+      legacy.set(parent.hostId, parent.hostId === input.hostId ? input.generation : host(parent.hostId)?.handlerGeneration ?? null)
+      for (const [boxId, views] of cache) if (views.some(view => same(view.parent, parent))) queueApprovals(boxId)
+    })
+  }
   const observe = (): void => {
     const at = now()
     for (const value of input.hosts()) {
       const up = value.state === "online"
       if (up && seen.get(value.hostId) !== true) epoch.set(value.hostId, (epoch.get(value.hostId) ?? 0) + 1)
       seen.set(value.hostId, up)
+      if (!up && offered.delete(value.hostId)) for (const parent of parentsOf(cache.get(value.hostId) ?? [])) push(parent, true)
       if (!up) continue
+      const mark = epoch.get(value.hostId) + ":" + (value.handlerGeneration ?? "")
+      if (marks.get(value.hostId) !== mark) {
+        marks.set(value.hostId, mark)
+        if (legacy.has(value.hostId) && legacy.get(value.hostId) !== value.handlerGeneration) legacy.delete(value.hostId)
+        for (const parent of allParents()) if (parent.hostId === value.hostId) push(parent, true)
+      }
       if (value.agents.some(row => row.live !== null)) idleSince.delete(value.hostId); else if (!idleSince.has(value.hostId)) idleSince.set(value.hostId, at)
     }
   }
@@ -123,6 +178,35 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
   }
   const modeRecord = (view: ChildView): { modeSource: string | null; modeNote: string | null } => { const kept = modes.get(view.childId) ?? view; return { modeSource: kept.modeSource ?? null, modeNote: kept.modeNote ?? null } }
   const current = (boxId: string, childId: string): ChildView | undefined => cache.get(boxId)?.find(value => value.childId === childId)
+  async function readOffers(boxId: string): Promise<void> {
+    let next: BoxOffers
+    try {
+      const reply = await input.request(boxId, { op: "child-offers" }), children = new Map<string, ChildOffer[]>()
+      if (Array.isArray(reply.children)) for (const item of reply.children) if (record(item) && typeof item.childId === "string" && Array.isArray(item.offers)) children.set(item.childId, item.offers.filter(record) as unknown as ChildOffer[])
+      next = { generation: typeof reply.handlerGeneration === "string" ? reply.handlerGeneration : null, capable: true, children }
+    } catch (error) {
+      if (message(error) !== UNSUPPORTED) return
+      next = { generation: null, capable: false, children: new Map() }
+    }
+    if (!host(boxId)) return
+    const previous = offered.get(boxId), at = now()
+    offered.set(boxId, next)
+    const live = new Set<string>()
+    for (const known of offered.values()) for (const offers of known.children.values()) for (const offer of offers) {
+      let key: string
+      try { key = permissionKey(offer.ref) } catch { continue }
+      live.add(key)
+      if (!firstSeen.has(key)) firstSeen.set(key, at)
+    }
+    for (const key of firstSeen.keys()) if (!live.has(key)) firstSeen.delete(key)
+    const force = !previous || previous.generation !== next.generation
+    for (const parent of parentsOf(cache.get(boxId) ?? [])) push(parent, force)
+  }
+  const held = (parent: ParentLink, boxId: string): boolean => {
+    if (legacy.has(parent.hostId) || offered.get(boxId)?.capable !== true || (input.parentRow?.(parent)?.live?.promptEditors ?? 0) <= 0) return false
+    const at = now()
+    return !collect(parent).some(item => at - (firstSeen.get(item.key) ?? at) >= LATE_MS)
+  }
   async function deliverOutbox(boxId: string, childId: string): Promise<void> {
     const view = current(boxId, childId)
     if (!view) return
@@ -164,12 +248,12 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       if (view.stopped || !live) continue
       const key = view.childId + ":" + live.providerGeneration, announced = approvals.get(key) ?? 0
       if (live.pendingApprovals < announced) approvals.set(key, live.pendingApprovals)
-      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle") continue
+      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle" || held(view.parent, boxId)) continue
       enqueue(view.parent, "approval:" + key, async () => {
         const latest = host(boxId)?.agents.find(row => row.agentId === view.childId)?.live
-        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0)) return
+        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0) || held(view.parent, boxId)) return
         const name = boxName(boxId), count = latest.pendingApprovals
-        const text = "This child is waiting for " + count + " permission " + (count === 1 ? "approval" : "approvals") + " on " + name + ", so its turn cannot finish. Its permission prompts do not appear here. Ask the user to approve or reject them with :AgencyPermissions in the editor, or with `agy permissions` on " + name + "."
+        const text = "This child is waiting for " + count + " permission " + (count === 1 ? "approval" : "approvals") + " on " + name + ", so its turn cannot finish. The prompts also appear in your chat when the user opens this session; otherwise they are answered with :AgencyPermissions in the editor, or with agy permissions on the box. Tell the user; do not try to answer them yourself."
         const reply = await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId: view.childId, submissionId: randomUUID(), label: label(view.childId, name, "needs approval"), text })
         if (reply.state === "gone") return
         approvals.set(key, count)
@@ -218,6 +302,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
           cache.set(hostId, views)
           fresh.set(hostId, at)
           for (const view of views) queueOutbox(hostId, view)
+          await readOffers(hostId)
           queueApprovals(hostId)
         } while (state.again)
       } catch (error) { stale.add(hostId); fresh.delete(hostId); throw error } finally { reads.delete(hostId) }
@@ -331,14 +416,17 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     })().catch(error => input.log?.({ type: "pool_recover_failed", message: message(error) }))
   }
   const forget = (): void => {
-    const known = new Set(input.hosts().map(value => value.hostId))
-    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting])) {
-      if (known.has(hostId)) continue
+    const known = new Set(input.hosts().map(value => value.hostId)), withdrawn: ChildView[] = []
+    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting, ...offered.keys(), ...marks.keys(), ...legacy.keys()])) {
+      if (known.has(hostId) || hostId === input.hostId) continue
+      if (offered.delete(hostId)) withdrawn.push(...cache.get(hostId) ?? [])
+      marks.delete(hostId); legacy.delete(hostId)
       for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) { parents.delete(childId); marked.delete(childId); modes.delete(childId) }
       cache.delete(hostId); listed.delete(hostId); modal.delete(hostId); unreadable.delete(hostId); stale.delete(hostId)
       seen.delete(hostId); epoch.delete(hostId); fresh.delete(hostId); idleSince.delete(hostId)
       if (deleting.delete(hostId)) named.delete(hostId)
     }
+    for (const parent of parentsOf(withdrawn)) push(parent, false)
   }
   const sweep = (pool: Pool, at: number): void => {
     for (const value of input.hosts()) {
@@ -358,6 +446,15 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       if (view && same(view.parent, parent)) return { boxId, view }
     }
     throw new RequestError("NOT_FOUND", "child " + childId + " is not one of your children")
+  }
+  async function decide(request: Extract<DelegateRequest, { op: "decide" }>): Promise<JsonObject> {
+    const childId = request.ref.target.agentId
+    if (![...cache.values()].some(views => views.some(view => view.childId === childId && same(view.parent, request.parent)))) throw new RequestError("NOT_FOUND", "not your child")
+    const boxId = pushed.get(parentKey(request.parent))?.refs.get(permissionKey(request.ref))
+    if (boxId === undefined) throw new RequestError("INVALID", "answered elsewhere or withdrawn")
+    const reply = await input.request(boxId, { op: "decide", ref: request.ref as unknown as JsonObject, optionId: request.optionId })
+    const state = record(reply.receipt) ? reply.receipt.state : null
+    return { state: "decided", outcome: state === "applied" ? "applied" : state === "withdrawn" || state === "stale" ? "elsewhere" : "unknown", optionId: request.optionId }
   }
   const waitingFor = (parent: ParentLink, childId: string): Pending | undefined => { const job = pending.get(childId); return job && same(job.parent, parent) ? job : undefined }
   recover()
@@ -379,6 +476,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
         if (view) view.stopped = true
         return { state: "stopped", childId: request.childId }
       }
+      if (request.op === "decide") return decide(request)
       const children = [...cache].flatMap(([boxId, views]) => views.filter(view => same(view.parent, request.parent)).map(view => ({
         childId: view.childId, box: boxName(boxId), state: view.stopped ? "stopped" : view.live?.activity ?? "starting",
         pendingApprovals: view.stopped ? 0 : host(boxId)?.agents.find(row => row.agentId === view.childId)?.live?.pendingApprovals ?? view.live?.pendingApprovals ?? 0,
@@ -393,7 +491,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       wake()
       const value = host(hostId)
       if (value && pool(value)) void read(hostId).catch(() => undefined)
-      if (cache.has(hostId)) queueApprovals(hostId)
+      for (const [boxId, views] of cache) if (boxId === hostId || views.some(view => view.parent.hostId === hostId)) queueApprovals(boxId)
       for (const [boxId, views] of cache) for (const view of views) if (view.parent.hostId === hostId) queueOutbox(boxId, view)
       for (const failure of [...failures]) if (failure.parent.hostId === hostId) queueFailure(failure)
     },
@@ -404,6 +502,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       for (const failure of [...failures]) queueFailure(failure)
       for (const value of input.hosts()) if (value.state === "online" && pool(value) && (!cache.has(value.hostId) || stale.has(value.hostId) && !fresh.has(value.hostId)) && !reads.has(value.hostId)) void read(value.hostId).catch(() => undefined)
       for (const boxId of cache.keys()) queueApprovals(boxId)
+      for (const parent of allParents()) push(parent, false)
       const at = now()
       for (const [boxId, views] of cache) {
         const box = host(boxId)

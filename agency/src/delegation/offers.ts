@@ -105,3 +105,23 @@ export function parseParentOffer(raw: unknown): ParentOffer {
     return invalid()
   }
 }
+
+export type OfferSet = { parentAgentId: string; generation: string; seq: number; offers: ParentOffer[]; more: Array<{ childId: string; box: string; count: number }> }
+
+export function parseOfferSet(raw: unknown): OfferSet {
+  try {
+    const v = object(raw)
+    keys(v, ["parentAgentId", "generation", "seq", "offers", "more"])
+    if (typeof v.seq !== "number" || !Number.isSafeInteger(v.seq) || v.seq < 0 || !Array.isArray(v.offers) || !Array.isArray(v.more) || Buffer.byteLength(JSON.stringify(v.offers)) > SET_BYTES) invalid()
+    const more = v.more.map(item => {
+      const entry = object(item)
+      keys(entry, ["childId", "box", "count"])
+      if (typeof entry.count !== "number" || !Number.isSafeInteger(entry.count) || entry.count < 1) invalid()
+      return { childId: id(entry.childId), box: text(entry.box), count: entry.count }
+    })
+    return { parentAgentId: id(v.parentAgentId), generation: id(v.generation), seq: v.seq, offers: v.offers.map(parseParentOffer), more }
+  } catch (error) {
+    if (error instanceof RequestError) throw error
+    return invalid()
+  }
+}
