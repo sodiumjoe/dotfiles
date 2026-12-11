@@ -86,44 +86,42 @@ local function settle_held(manager, cancel)
     end
 end
 
-local function replay(client, handlers, manager, params)
-    local batch = handlers._agency_replay_batch
-    if not batch then
-        batch = {}
-        handlers._agency_replay_batch = batch
-        vim.schedule(function()
-            if handlers._agency_replay_batch == batch then
-                handlers._agency_replay_batch = nil
-            end
-            if manager._destroyed or client.subscribers[params.sessionId] ~= handlers then
-                return
-            end
-            Stream.flush(manager)
-            local writer = manager.message_writer
-            local capture, apply = writer._capture_scroll, writer._apply_scroll
-            local own_capture, own_apply = rawget(writer, "_capture_scroll"), rawget(writer, "_apply_scroll")
-            capture(writer, writer.bufnr)
-            writer._capture_scroll, writer._apply_scroll = function() end, function() end
-            for _, entry in ipairs(batch) do
-                if entry.fragments then
-                    entry.params.update.content.text = table.concat(entry.fragments)
-                end
-                local ok, failure = deliver_now(handlers, function()
-                    ACPClient.__handle_session_update(client, entry.params)
-                end)
-                if not ok then
-                    vim.schedule(function()
-                        error(failure)
-                    end)
-                end
-            end
-            writer._capture_scroll, writer._apply_scroll = own_capture, own_apply
-            if not manager._destroyed then
-                apply(writer, writer.bufnr)
-                require("sodium.agency.trim").trim(manager)
-            end
-        end)
+local function write_replay(client, handlers, manager, session_id, batch, cut)
+    if manager._destroyed or client.subscribers[session_id] ~= handlers then
+        return
     end
+    Stream.flush(manager)
+    local writer = manager.message_writer
+    local capture, apply = writer._capture_scroll, writer._apply_scroll
+    local own_capture, own_apply = rawget(writer, "_capture_scroll"), rawget(writer, "_apply_scroll")
+    capture(writer, writer.bufnr)
+    writer._capture_scroll, writer._apply_scroll = function() end, function() end
+    for index, entry in ipairs(batch) do
+        if entry.fragments then
+            entry.params.update.content.text = table.concat(entry.fragments)
+        end
+        local ok, failure = deliver_now(handlers, function()
+            ACPClient.__handle_session_update(client, entry.params)
+        end)
+        if not ok then
+            vim.schedule(function()
+                error(failure)
+            end)
+        end
+        if cut and index == cut.pin_end then
+            Stream.flush(manager)
+            writer._last_sender = nil
+        end
+    end
+    writer._capture_scroll, writer._apply_scroll = own_capture, own_apply
+    if not manager._destroyed then
+        require("sodium.agency.trim").mark_replay(manager, cut)
+        apply(writer, writer.bufnr)
+        require("sodium.agency.trim").trim(manager)
+    end
+end
+
+local function add_replayed(batch, params)
     local update, previous = params.update, batch[#batch]
     local key = Stream.mergeable(update) and vim.tbl_extend("force", update, { content = false })
     if key and previous and previous.fragments and vim.deep_equal(previous.key, key) then
@@ -136,6 +134,26 @@ local function replay(client, handlers, manager, params)
         entry.fragments, entry.key = { update.content.text }, key
     end
     batch[#batch + 1] = entry
+end
+
+local function replay(client, handlers, manager, params)
+    local held = manager._agency_replay_hold
+    if held and not held.closed and held.session_id == params.sessionId then
+        add_replayed(held.entries, params)
+        return
+    end
+    local batch = handlers._agency_replay_batch
+    if not batch then
+        batch = {}
+        handlers._agency_replay_batch = batch
+        vim.schedule(function()
+            if handlers._agency_replay_batch == batch then
+                handlers._agency_replay_batch = nil
+            end
+            write_replay(client, handlers, manager, params.sessionId, batch)
+        end)
+    end
+    add_replayed(batch, params)
 end
 
 local function configure(manager, snapshot)
@@ -267,10 +285,11 @@ local function separate_messages(manager)
     end
 end
 
-local function start(handlers, flag, cwd, send, callback, backend)
+local function start(handlers, flag, cwd, send, callback, backend, hold)
     local manager, pending = manager_for(handlers), {}
     if manager then
         handlers._agency_manager, manager[flag], manager._agency_request_cwd = manager, pending, cwd
+        manager._agency_replay_hold = hold and { session_id = hold.session_id, entries = {}, live = {} } or nil
         separate_messages(manager)
         manager._agency_adopting = true
         require("sodium.agency.trim").attach(manager)
@@ -286,6 +305,10 @@ local function start(handlers, flag, cwd, send, callback, backend)
         if manager and err then
             manager._agency_start_error = err
         end
+        local held = manager and manager._agency_replay_hold
+        if held then
+            held.closed = true
+        end
         local info = not err and result and result._meta and result._meta.agency
         local attach = manager and not manager._destroyed and type(info) == "table" and type(info.binding) == "table"
         if attach then
@@ -295,6 +318,21 @@ local function start(handlers, flag, cwd, send, callback, backend)
         end
         if callback then
             callback(result, err)
+        end
+        if held then
+            local pin = not (type(info) == "table" and info.historyTruncated == true)
+            vim.schedule(function()
+                if manager._agency_replay_hold == held then
+                    manager._agency_replay_hold = nil
+                end
+                if #held.entries > 0 then
+                    local entries, cut = require("sodium.agency.trim").replay_tail(held.entries, pin)
+                    write_replay(hold.client, handlers, manager, held.session_id, entries, cut)
+                end
+                for _, params in ipairs(held.live) do
+                    hold.client:__handle_session_update(params)
+                end
+            end)
         end
         if attach then
             vim.schedule(function()
@@ -516,7 +554,7 @@ end
 function Client:load_session(id, cwd, servers, handlers, callback, spec)
     start(handlers, "_agency_load_pending", cwd, function(reply)
         ACPClient.load_session(self, id, cwd, servers, handlers, reply, spec)
-    end, callback, backend_of(spec))
+    end, callback, backend_of(spec), { client = self, session_id = id })
 end
 
 function Client:cancel_session(id, handlers)
@@ -583,6 +621,11 @@ function Client:__handle_session_update(params)
     local manager = handlers and manager_for(handlers)
     if not manager then
         return ACPClient.__handle_session_update(self, params)
+    end
+    local held = manager._agency_replay_hold
+    if held and held.closed and held.session_id == params.sessionId then
+        held.live[#held.live + 1] = params
+        return
     end
     local meta = type(params._meta) == "table" and type(params._meta.agency) == "table" and params._meta.agency or {}
     if meta.replay == true then

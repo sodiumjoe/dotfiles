@@ -299,9 +299,6 @@ describe("Agency live rendering", function()
                         assert.is_true(vim.in_fast_event())
                         f.client:_handle_message({ method = "session/update", params = { sessionId = id,
                             update = { sessionUpdate = "tool_call", toolCallId = "live", title = "live tool", kind = "other", status = "pending" } } })
-                        f.client:_handle_message({ id = frame.id, result = { sessionId = id,
-                            _meta = { agency = { version = 1, binding = control.target_b, backendId = "codex-acp",
-                                configuration = { configOptions = {}, availableCommands = {} } } } } })
                     end)
                     done = true
                 end)
@@ -312,6 +309,9 @@ describe("Agency live rendering", function()
         for _, update in ipairs({ chunk("reentrant first\nreentrant second", { sessionUpdate = "agent_thought_chunk" }), chunk("reentrant answer") }) do
             f.client:_handle_message({ method = "session/update", params = { sessionId = id, update = update, _meta = { agency = { replay = true } } } })
         end
+        f.client:_handle_message({ id = frame.id, result = { sessionId = id,
+            _meta = { agency = { version = 1, binding = control.target_b, backendId = "codex-acp",
+                configuration = { configOptions = {}, availableCommands = {} } } } } })
         f.flush()
         assert.is_true(injected)
         assert.is_true(delivered, failure)
@@ -371,7 +371,11 @@ describe("Agency live rendering", function()
         row.record.definition.backendId = "claude-agent-acp"
         local target = require("sodium.agency.rebind").reattach(f.manager, row)
         f.flush()
-        replayed(f.request("session/load").params.sessionId, chunk("restored answer"))
+        local frame = f.request("session/load")
+        replayed(frame.params.sessionId, chunk("restored answer"))
+        f.client:_handle_message({ id = frame.id, result = { sessionId = frame.params.sessionId,
+            _meta = { agency = { version = 1, binding = control.target_a, backendId = "claude-agent-acp",
+                configuration = { configOptions = {}, availableCommands = {} } } } } })
         f.flush()
         local text = table.concat(lines_of(target), "\n")
         assert.is_truthy(text:find("Agent - claude-agent-acp", 1, true))
