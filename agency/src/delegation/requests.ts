@@ -6,7 +6,7 @@ import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protoc
 import type { Box } from "./box.js"
 import { deliverToParent } from "./deliver.js"
 
-export const DELEGATION_OPS = ["child-start", "child-ask", "child-stop", "children", "child-mark", "deliver"]
+export const DELEGATION_OPS = ["child-start", "child-ask", "child-stop", "children", "child-offers", "child-mark", "deliver"]
 const LONG_TEXT_BYTES = 262144
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
@@ -40,6 +40,7 @@ async function perform(op: string, value: Record<string, unknown>, box: Box, cor
   }
   if (op === "child-stop") return box.stop(validated(() => { shape(value, ["childId"]); return id(value.childId) }))
   if (op === "children") { validated(() => shape(value, [])); return { state: "children", ...await box.children() } }
+  if (op === "child-offers") { validated(() => shape(value, [])); return { state: "offers", ...await box.offers() } }
   if (op === "child-mark") {
     const request = validated(() => {
       shape(value, ["childId", "submissionIds"])

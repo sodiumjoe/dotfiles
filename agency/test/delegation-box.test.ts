@@ -450,3 +450,18 @@ test("a launch that rejects the mode leaves a failed entry naming the mode and t
   assert.match(value.entries[0]!.text, /claude-agent-acp/)
   assert.match(value.entries[0]!.text, /not offered/)
 })
+
+test("offers lists pending offers of this box's children only", { timeout: 10000 }, async t => {
+  const { store } = await fake(t), childId = randomUUID(), stranger = randomUUID()
+  await store.create({ childId, parent, depth: 0, ref: "master" })
+  const hostId = "a".repeat(64), handlerGeneration = randomUUID()
+  const pending = (agentId: string, command: string) => ({ ref: { hostId, target: { agentId, handlerGeneration, providerGeneration: randomUUID() }, permissionId: randomUUID(), revision: 1 }, title: "Run", subject: { kind: "execute", rawInput: { command } }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }], originCwd: "/work", toolCallId: "call" })
+  const mine = pending(childId, "ls"), other = pending(stranger, "rm")
+  const core = { permissions: { snapshot: async () => ({ hostId, handlerGeneration, throughSeq: 1, pending: [mine, other], receipts: [] }) } }
+  const reading = createBox({ core: core as never, outbox: store, environment: () => ({}) as never, defaultBackend: async () => "codex-acp", changed: () => undefined })
+  const result = await reading.offers()
+  assert.equal(result.handlerGeneration, handlerGeneration)
+  assert.equal(result.children.length, 1)
+  assert.equal(result.children[0]!.childId, childId)
+  assert.deepEqual(result.children[0]!.offers.map(value => [value.ref.permissionId, value.summary, value.kind]), [[mine.ref.permissionId, "ls", "execute"]])
+})

@@ -9,6 +9,7 @@ import type { ProviderId } from "../config/validate.js"
 import { DEFAULT_ROOTS, findCheckout, prepareCheckout } from "./checkout.js"
 import type { Outbox, OutboxStore, ParentLink } from "./outbox.js"
 import { recordTurns } from "./recorder.js"
+import { reduceOffer, type ChildOffer } from "./offers.js"
 
 export type ChildStart = { childId: string; parent: ParentLink; depth: number; task: string; ref: string; remote: string; path: string; backendId?: ProviderId; model?: string; mode?: string; inherit?: { backendId: ProviderId; mode: string } }
 export type ChildView = Outbox & { live: ReturnType<LiveCore["liveRows"]>[number]["live"]; title: string | null; moved: boolean }
@@ -18,6 +19,7 @@ export type Box = {
   stop(childId: string): Promise<{ state: "stopped" }>
   children(): Promise<{ children: ChildView[]; unreadable: number; modes: true }>
   mark(childId: string, submissionIds: string[]): Promise<{ state: "marked" }>
+  offers(): Promise<{ handlerGeneration: string; children: Array<{ childId: string; offers: ChildOffer[] }> }>
   watch(): () => void
   sweep(): Promise<void>
   flushed(): Promise<void>
@@ -143,6 +145,15 @@ export function createBox(input: { core: LiveCore; outbox: OutboxStore; roots?: 
         const row = rows.find(item => item.agentId === value.childId)
         return { ...value, live: row?.live ?? null, title: row?.title ?? null, moved: value.stopped && outboxes.some(other => other.createdAt > value.createdAt) }
       }) }
+    },
+    async offers() {
+      const snapshot = await core.permissions.snapshot(), { outboxes } = await outbox.list(), known = new Set(outboxes.map(value => value.childId)), grouped = new Map<string, ChildOffer[]>()
+      for (const offer of snapshot.pending) {
+        const childId = offer.ref.target.agentId
+        if (!known.has(childId)) continue
+        grouped.set(childId, [...grouped.get(childId) ?? [], reduceOffer(offer)])
+      }
+      return { handlerGeneration: snapshot.handlerGeneration, children: [...grouped].map(([childId, offers]) => ({ childId, offers })) }
     },
     async mark(childId, submissionIds) {
       await outbox.update(childId, value => { for (const entry of value.entries) if (submissionIds.includes(entry.submissionId)) entry.delivered = true; value.dropped = 0 })
