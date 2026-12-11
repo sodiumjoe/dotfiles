@@ -121,6 +121,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     chains.set(chain, next)
     void next.then(() => { if (chains.get(chain) === next) chains.delete(chain) })
   }
+  const modeRecord = (view: ChildView): { modeSource: string | null; modeNote: string | null } => { const kept = modes.get(view.childId) ?? view; return { modeSource: kept.modeSource ?? null, modeNote: kept.modeNote ?? null } }
   const current = (boxId: string, childId: string): ChildView | undefined => cache.get(boxId)?.find(value => value.childId === childId)
   async function deliverOutbox(boxId: string, childId: string): Promise<void> {
     const view = current(boxId, childId)
@@ -270,7 +271,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
     let inherit: Inherit | null = null
     if (!request.mode && input.parentSettings) {
       const settings = await input.parentSettings(request.parent).catch(() => null)
-      if (settings?.mode) inherit = { backendId: settings.backendId, mode: settings.mode }
+      if (settings?.mode && (!request.backendId || request.backendId === settings.backendId)) inherit = { backendId: settings.backendId, mode: settings.mode }
     }
     const need: ModeNeed = request.mode ? "required" : inherit ? "preferred" : "none"
     const give = (box: string | null, text: string, soon = false): void => {
@@ -295,7 +296,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
         const capable = modal.get(box.hostId) === true
         if (request.mode && !capable) return give(name, OLD_POOL_BOX, true)
         const skipped = inherit !== null && !capable
-        modes.set(childId, request.mode ? { modeSource: "requested", modeNote: null } : inherit && capable ? { modeSource: "inherited", modeNote: null } : { modeSource: "default", modeNote: skipped ? OLD_BOX_NOTE : null })
+        if (!capable) modes.set(childId, { modeSource: "default", modeNote: skipped ? OLD_BOX_NOTE : null })
         await input.request(box.hostId, { op: "child-start", childId, parent: request.parent, depth: request.depth, task: request.task, ref: request.ref, remote: request.remote, path: request.path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}), ...(request.mode ? { mode: request.mode } : {}), ...(inherit && capable ? { inherit } : {}) })
         idleSince.set(box.hostId, now())
         const views = cache.get(box.hostId) ?? []
@@ -382,7 +383,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
         childId: view.childId, box: boxName(boxId), state: view.stopped ? "stopped" : view.live?.activity ?? "starting",
         pendingApprovals: view.stopped ? 0 : host(boxId)?.agents.find(row => row.agentId === view.childId)?.live?.pendingApprovals ?? view.live?.pendingApprovals ?? 0,
         answers: { delivered: view.entries.filter(entry => entry.delivered).length, undelivered: view.entries.filter(entry => !entry.delivered).length }, moved: view.moved, title: view.title,
-        mode: host(boxId)?.agents.find(row => row.agentId === view.childId)?.live?.mode ?? view.live?.mode ?? view.mode ?? null, modeSource: modes.get(view.childId)?.modeSource ?? view.modeSource ?? null, modeNote: modes.get(view.childId)?.modeNote ?? view.modeNote ?? null })))
+        mode: host(boxId)?.agents.find(row => row.agentId === view.childId)?.live?.mode ?? view.live?.mode ?? view.mode ?? null, ...modeRecord(view) })))
       const starting = [...pending].filter(([, job]) => same(job.parent, request.parent)).map(([childId, job]) => ({ childId, box: job.box, state: job.state, pendingApprovals: 0, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null, mode: null, modeSource: null, modeNote: null }))
       return { state: "children", children: [...children, ...starting] }
     },

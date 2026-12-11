@@ -32,7 +32,7 @@ function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Pr
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
     if (payload.op === "children") return { state: "children", children: structuredClone(views) as never, ...(options.modes?.(hostId) ? { modes: true } : {}) }
-    if (payload.op === "child-start") { boxes.set(hostId, [...views, view(String(payload.childId), payload.parent as ParentLink)]); return { state: "accepted", childId: payload.childId! } }
+    if (payload.op === "child-start") { boxes.set(hostId, [...views, view(String(payload.childId), payload.parent as ParentLink, [], options.modes?.(hostId) ? { mode: (payload.mode ?? (payload.inherit as { mode: string } | undefined)?.mode ?? null) as string | null, modeSource: payload.mode ? "requested" : payload.inherit ? "inherited" : "default" } : {})]); return { state: "accepted", childId: payload.childId! } }
     if (payload.op === "child-mark") {
       const value = views.find(item => item.childId === payload.childId)!
       for (const item of value.entries) if ((payload.submissionIds as string[]).includes(item.submissionId)) item.delivered = true
@@ -878,6 +878,8 @@ test("an explicit mode only goes to boxes that accept modes", async () => {
   const { childId } = await coordinator.handle({ ...start(parentA), mode: "plan" })
   await until(async () => sent("child-start").length ? true : undefined)
   assert.deepEqual(sent("child-start").map(call => [call.hostId, call.payload]), [[boxId(2), { op: "child-start", childId: childId!, parent: parentA, depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: ".", mode: "plan" }]])
+  coordinator.changed(boxId(2))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "requested" ? true : undefined)
   assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["requested", null]])
 })
 
@@ -902,6 +904,8 @@ test("an inherited mode is sent as inherit to a capable box", async () => {
   const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
   assert.deepEqual(call!.payload.inherit, { backendId: "claude-agent-acp", mode: "acceptEdits" })
   assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  coordinator.changed(boxId(1))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "inherited" ? true : undefined)
   assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["inherited", null]])
 })
 
@@ -947,4 +951,29 @@ test("a parent settings error starts the child without inheriting", async () => 
   await coordinator.handle(start(parentA))
   const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
   assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+})
+
+test("list reports the outbox mode source of a capable box, not the laptop's guess", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { boxes, coordinator, sent } = world(hosts, { modes: () => true, parentSettings: settings("acceptEdits") })
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  boxes.get(boxId(1))![0]!.modeSource = "default"; boxes.get(boxId(1))![0]!.mode = null
+  coordinator.changed(boxId(1))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "default" ? true : undefined)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.mode, value.modeSource, value.modeNote]), [[null, "default", null]])
+})
+
+test("a start on another backend than the parent's sends no inherit and no notice", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { parentSettings: settings("acceptEdits") })
+  await coordinator.handle({ ...start(parentA), backendId: "codex-acp" })
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+  assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  await pause(50)
+  coordinator.tick()
+  await pause(50)
+  assert.equal(sent("deliver").length, 0)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["default", null]])
 })
