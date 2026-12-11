@@ -193,6 +193,8 @@ test("parseDelegateRequest rejects unknown ops and malformed fields", () => {
   rejects({ op: "ask", parent: parentA, childId: "nope", text: "x" }); rejects({ op: "ask", parent: parentA, childId: agent(5) })
   rejects({ ...start(parentA), depth: 65 }); rejects({ ...start(parentA), depth: 1.5 }); rejects({ ...start(parentA), parentName: "x".repeat(257) })
   rejects({ ...start(parentA), ref: "x".repeat(1025) }); rejects({ ...start(parentA), backendId: 7 }); rejects({ ...start(parentA), task: undefined })
+  rejects({ ...start(parentA), mode: 7 }); rejects({ ...start(parentA), mode: "" }); rejects({ ...start(parentA), mode: "x".repeat(1025) })
+  assert.equal((parseDelegateRequest({ ...start(parentA), mode: "acceptEdits" }) as { mode?: string }).mode, "acceptEdits")
   assert.deepEqual(parseDelegateRequest({ op: "stop", parent: parentA, childId: agent(5) }), { op: "stop", parent: parentA, childId: agent(5) })
 })
 

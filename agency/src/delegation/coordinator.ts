@@ -16,7 +16,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, H
 const ENTRY_STATES = ["answer", "failed", "interrupted"]
 
 export type DelegateRequest =
-  | { op: "start"; parent: ParentLink; parentName: string; depth: number; task: string; ref: string; remote: string; path: string; backendId?: ProviderId; model?: string }
+  | { op: "start"; parent: ParentLink; parentName: string; depth: number; task: string; ref: string; remote: string; path: string; backendId?: ProviderId; model?: string; mode?: string }
   | { op: "ask"; parent: ParentLink; childId: string; text: string }
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
@@ -49,10 +49,10 @@ export function parseDelegateRequest(raw: unknown): DelegateRequest {
       return { hostId: hash(parent.hostId), agentId: id(parent.agentId) }
     }
     if (value.op === "start") {
-      const parent = shape(["parentName", "depth", "task", "ref", "remote", "path"], ["backendId", "model"])
+      const parent = shape(["parentName", "depth", "task", "ref", "remote", "path"], ["backendId", "model", "mode"])
       if (typeof value.parentName !== "string" || Buffer.byteLength(value.parentName) > 256) invalid("parentName must be a short string")
       if (typeof value.depth !== "number" || !Number.isInteger(value.depth) || value.depth < 0 || value.depth > 64) invalid("depth must be a small non-negative integer")
-      return { op: "start", parent, parentName: value.parentName, depth: value.depth, task: longText(value.task, "task"), ref: text(value.ref, 1024), remote: text(value.remote, 1024), path: text(value.path, 4096), ...(Object.hasOwn(value, "backendId") ? { backendId: providerId(value.backendId) } : {}), ...(Object.hasOwn(value, "model") ? { model: text(value.model, 1024) } : {}) }
+      return { op: "start", parent, parentName: value.parentName, depth: value.depth, task: longText(value.task, "task"), ref: text(value.ref, 1024), remote: text(value.remote, 1024), path: text(value.path, 4096), ...(Object.hasOwn(value, "backendId") ? { backendId: providerId(value.backendId) } : {}), ...(Object.hasOwn(value, "model") ? { model: text(value.model, 1024) } : {}), ...(Object.hasOwn(value, "mode") ? { mode: text(value.mode, 1024) } : {}) }
     }
     if (value.op === "ask") { const parent = shape(["childId", "text"]); return { op: "ask", parent, childId: id(value.childId), text: longText(value.text, "text") } }
     if (value.op === "stop") { const parent = shape(["childId"]); return { op: "stop", parent, childId: id(value.childId) } }
@@ -278,7 +278,7 @@ export function createCoordinator(input: { hostId: string; hosts(): RemoteHost[]
       tried.add(box.hostId)
       job.state = "starting"; job.box = name; job.hostId = box.hostId
       try {
-        await input.request(box.hostId, { op: "child-start", childId, parent: request.parent, depth: request.depth, task: request.task, ref: request.ref, remote: request.remote, path: request.path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}) })
+        await input.request(box.hostId, { op: "child-start", childId, parent: request.parent, depth: request.depth, task: request.task, ref: request.ref, remote: request.remote, path: request.path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}), ...(request.mode ? { mode: request.mode } : {}) })
         idleSince.set(box.hostId, now())
         const views = cache.get(box.hostId) ?? []
         if (!views.some(view => view.childId === childId)) cache.set(box.hostId, [...views, { version: 1, childId, parent: request.parent, depth: request.depth, ref: request.ref, createdAt: new Date(now()).toISOString(), open: null, stopped: false, dropped: 0, entries: [], live: null, title: null, moved: false }])

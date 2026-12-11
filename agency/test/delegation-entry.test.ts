@@ -85,3 +85,24 @@ test("a devbox not connected to the laptop refuses, and a connected one forwards
   assert.deepEqual(connected.upward, [{ op: "list", parent: { hostId: HOST, agentId: CALLER } }])
   assert.equal(connected.calls.length, 0)
 })
+
+
+test("an explicit mode travels up with the start and an old laptop's refusal names it", async t => {
+  const refusal = { ok: false, error: { code: "INVALID", message: "invalid request payload" } }
+  const root = await realpath(await mkdtemp(join(tmpdir(), "agency-entry-mode-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  const repo = join(root, "repo")
+  await mkdir(repo)
+  git(repo, "init", "-q"); git(repo, "remote", "add", "origin", "git@github.com:acme/repo.git")
+  const upward: unknown[] = []
+  let reply: unknown = refusal
+  const coordinator: Coordinator = { handle: async () => ({}), changed: () => undefined, tick: () => undefined }
+  const core = { liveAgents: () => [{ agentId: CALLER, phase: "ready" }] } as unknown as LiveCore
+  const entry = createDelegateEntry({ core, outbox: createOutboxStore(join(root, "state")), hostId: HOST, isLaptop: () => false, coordinator, upward: async payload => { upward.push(payload); return reply }, owners: () => 1 })
+  await assert.rejects(entry({ ...start(repo), mode: "acceptEdits" }), { code: "INVALID", message: "the laptop's Agency build does not accept a delegation mode" })
+  assert.equal((upward[0] as { mode?: string }).mode, "acceptEdits")
+  await assert.rejects(entry(start(repo)), { code: "INVALID", message: "invalid request payload" })
+  assert.equal(Object.hasOwn(upward[1] as object, "mode"), false)
+  reply = { ok: false, error: { code: "INVALID", message: "something else" } }
+  await assert.rejects(entry({ ...start(repo), mode: "plan" }), { code: "INVALID", message: "something else" })
+})

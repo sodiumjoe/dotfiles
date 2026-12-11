@@ -39,6 +39,7 @@ import type { RosterRow } from "../live/roster.js"
 import { dispatchLive } from "../live/dispatch.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
 import { RequestError } from "../live/errors.js"
+import { readBackendConfig } from "../agent/backend-config.js"
 import { createOutboxStore } from "../delegation/outbox.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
@@ -252,7 +253,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     checkStartup()
     const servedCore = core
     const outboxes = createOutboxStore(root)
-    const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
+    const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)

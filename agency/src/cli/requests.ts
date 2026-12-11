@@ -23,7 +23,7 @@ export const REQUEST_HELP = [
   "prompt AGENT_UUID [--submission-id UUID] (prompt text on stdin; restores a stopped agent first)", "cancel AGENT_UUID",
   "agents (indexed and live agents)", "excerpt AGENT_UUID [--turns 1-8]", "transcript AGENT_UUID", "models", "permissions", "permissions decide --input-json JSON (ref, optionId)",
   "forget AGENT_UUID (delete a stopped agent from the index)", "log [--agent UUID] [--since ISO_TIME] [--limit N]",
-  "delegate start --input-json - (task, ref, backendId?, model?) | ask CHILD_UUID --input-json - (text) | stop CHILD_UUID | list (start and manage child agents; runs inside an Agency agent)",
+  "delegate start --input-json - (task, ref, backendId?, model?, mode?) | ask CHILD_UUID --input-json - (text) | stop CHILD_UUID | list (start and manage child agents; runs inside an Agency agent)",
 ]
 const exits: Record<RequestCode, number> = { INVALID: 64, NOT_FOUND: 66, UNAVAILABLE: 69, FAILED: 70, BUSY: 75 }
 
@@ -159,8 +159,8 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       }
       let operation: LiveOperation
       if (action === "start") {
-        const { input } = await body("delegate start --input-json -", ["task", "ref"], ["backendId", "model"], 0)
-        operation = { op: "delegate", action, callerAgentId, cwd, task: input.task as string, ref: input.ref as string, ...(Object.hasOwn(input, "backendId") ? { backendId: input.backendId as never } : {}), ...(Object.hasOwn(input, "model") ? { model: input.model as string } : {}) }
+        const { input } = await body("delegate start --input-json -", ["task", "ref"], ["backendId", "model", "mode"], 0)
+        operation = { op: "delegate", action, callerAgentId, cwd, task: input.task as string, ref: input.ref as string, ...(Object.hasOwn(input, "backendId") ? { backendId: input.backendId as never } : {}), ...(Object.hasOwn(input, "model") ? { model: input.model as string } : {}), ...(Object.hasOwn(input, "mode") ? { mode: input.mode as string } : {}) }
       } else if (action === "ask") {
         const { input, child } = await body("delegate ask CHILD_UUID --input-json -", ["text"], [], 1)
         operation = { op: "delegate", action, callerAgentId, cwd, childId: child!, text: input.text as string }

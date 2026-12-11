@@ -39,12 +39,15 @@ export function createDelegateEntry(input: { core: LiveCore; outbox: OutboxStore
       const depth = (await input.outbox.read(request.callerAgentId))?.depth ?? 0
       if (depth >= MAX_DEPTH) throw new RequestError("INVALID", "children cannot start children (depth limit " + MAX_DEPTH + ")")
       const { remote, path } = await repository(request.cwd)
-      delegate = { op: "start", parent, parentName: "", depth: depth + 1, task: request.task!, ref: request.ref!, remote, path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}) }
+      delegate = { op: "start", parent, parentName: "", depth: depth + 1, task: request.task!, ref: request.ref!, remote, path, ...(request.backendId ? { backendId: request.backendId } : {}), ...(request.model ? { model: request.model } : {}), ...(request.mode ? { mode: request.mode } : {}) }
     } else if (request.action === "ask") delegate = { op: "ask", parent, childId: request.childId!, text: request.text! }
     else if (request.action === "stop") delegate = { op: "stop", parent, childId: request.childId! }
     else delegate = { op: "list", parent }
     if (input.isLaptop()) return input.coordinator.handle(delegate)
     if (input.owners() === 0) throw new RequestError("UNAVAILABLE", "this devbox is not connected to the laptop")
-    return unwrapReply(await input.upward(delegate as unknown as JsonObject))
+    try { return unwrapReply(await input.upward(delegate as unknown as JsonObject)) } catch (error) {
+      if (delegate.op === "start" && delegate.mode !== undefined && error instanceof RequestError && error.code === "INVALID" && error.message === "invalid request payload") throw new RequestError("INVALID", "the laptop's Agency build does not accept a delegation mode")
+      throw error
+    }
   }
 }

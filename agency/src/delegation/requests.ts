@@ -24,10 +24,13 @@ export function validated<T>(parse: () => T): T {
 async function perform(op: string, value: Record<string, unknown>, box: Box, core: LiveCore): Promise<Record<string, unknown>> {
   if (op === "child-start") {
     const request = validated(() => {
-      shape(value, ["childId", "parent", "depth", "task", "ref", "remote", "path"], ["backendId", "model"])
+      shape(value, ["childId", "parent", "depth", "task", "ref", "remote", "path"], ["backendId", "model", "mode", "inherit"])
       const parent = object(value.parent); keys(parent, ["hostId", "agentId"])
       if (typeof value.depth !== "number" || !Number.isInteger(value.depth) || value.depth < 0 || value.depth > 64) invalid("depth must be a small non-negative integer")
-      return { childId: id(value.childId), parent: { hostId: text(parent.hostId), agentId: id(parent.agentId) }, depth: value.depth, task: longText(value.task, "task"), ref: text(value.ref, 1024), remote: text(value.remote, 1024), path: text(value.path, 4096), ...(Object.hasOwn(value, "backendId") ? { backendId: providerId(value.backendId) } : {}), ...(Object.hasOwn(value, "model") ? { model: text(value.model, 1024) } : {}) }
+      if (Object.hasOwn(value, "mode") && Object.hasOwn(value, "inherit")) invalid("mode and inherit cannot both be given")
+      const inherit = Object.hasOwn(value, "inherit") ? object(value.inherit) : null
+      if (inherit) keys(inherit, ["backendId", "mode"])
+      return { childId: id(value.childId), parent: { hostId: text(parent.hostId), agentId: id(parent.agentId) }, depth: value.depth, task: longText(value.task, "task"), ref: text(value.ref, 1024), remote: text(value.remote, 1024), path: text(value.path, 4096), ...(Object.hasOwn(value, "backendId") ? { backendId: providerId(value.backendId) } : {}), ...(Object.hasOwn(value, "model") ? { model: text(value.model, 1024) } : {}), ...(Object.hasOwn(value, "mode") ? { mode: text(value.mode, 1024) } : {}), ...(inherit ? { inherit: { backendId: providerId(inherit.backendId), mode: text(inherit.mode, 1024) } } : {}) }
     })
     return box.start(request)
   }
