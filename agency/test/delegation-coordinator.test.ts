@@ -1191,3 +1191,19 @@ test("a laptop parent whose Handler does not understand child-offer-set is not p
   await pause(30)
   assert.equal(sent("child-offer-set").length, 1)
 })
+
+test("the needs-approval message is sent when the box's offers cannot be read after a capable first read", { timeout: 5000 }, async () => {
+  let failing = false
+  const child = agent(126), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 0)])]
+  const { boxes, coordinator, sent } = world(hosts, { parentRow: watched(1), local: (_hostId, payload) => payload.op === "child-offers" && failing ? Promise.reject(new RequestError("UNAVAILABLE", "climate-agency-0001 did not answer in time")) : undefined })
+  boxes.set(boxId(1), [view(child, parentA)])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  failing = true
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
+  coordinator.changed(boxId(1))
+  const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.match(String(notice!.payload.label), / · needs approval\]$/)
+})

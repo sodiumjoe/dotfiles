@@ -30,7 +30,7 @@ type Failure = { childId: string; parent: ParentLink; box: string | null; submis
 type Inherit = { backendId: ProviderId; mode: string }
 type ModeRecord = { modeSource: string; modeNote: string | null }
 type ModeNeed = "required" | "preferred" | "none"
-type BoxOffers = { generation: string | null; capable: boolean; children: Map<string, ChildOffer[]> }
+type BoxOffers = { generation: string | null; children: Map<string, ChildOffer[]> }
 type Pushed = { keys: Set<string>; refs: Map<string, string>; ok: boolean }
 type Item = { key: string; boxId: string; offer: ParentOffer }
 
@@ -183,10 +183,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     try {
       const reply = await input.request(boxId, { op: "child-offers" }), children = new Map<string, ChildOffer[]>()
       if (Array.isArray(reply.children)) for (const item of reply.children) if (record(item) && typeof item.childId === "string" && Array.isArray(item.offers)) children.set(item.childId, item.offers.filter(record) as unknown as ChildOffer[])
-      next = { generation: typeof reply.handlerGeneration === "string" ? reply.handlerGeneration : null, capable: true, children }
+      next = { generation: typeof reply.handlerGeneration === "string" ? reply.handlerGeneration : null, children }
     } catch (error) {
       if (message(error) !== UNSUPPORTED) return
-      next = { generation: null, capable: false, children: new Map() }
+      next = { generation: null, children: new Map() }
     }
     if (!host(boxId)) return
     const previous = offered.get(boxId), at = now()
@@ -202,10 +202,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     const force = !previous || previous.generation !== next.generation
     for (const parent of parentsOf(cache.get(boxId) ?? [])) push(parent, force)
   }
-  const held = (parent: ParentLink, boxId: string): boolean => {
-    if (legacy.has(parent.hostId) || offered.get(boxId)?.capable !== true || (input.parentRow?.(parent)?.live?.promptEditors ?? 0) <= 0) return false
-    const at = now()
-    return !collect(parent).some(item => at - (firstSeen.get(item.key) ?? at) >= LATE_MS)
+  const held = (view: ChildView, boxId: string): boolean => {
+    if (legacy.has(view.parent.hostId) || (input.parentRow?.(view.parent)?.live?.promptEditors ?? 0) <= 0) return false
+    const at = now(), shown = collect(view.parent).filter(item => item.boxId === boxId && item.offer.childId === view.childId)
+    return shown.length > 0 && !shown.some(item => at - (firstSeen.get(item.key) ?? at) >= LATE_MS)
   }
   async function deliverOutbox(boxId: string, childId: string): Promise<void> {
     const view = current(boxId, childId)
@@ -248,10 +248,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       if (view.stopped || !live) continue
       const key = view.childId + ":" + live.providerGeneration, announced = approvals.get(key) ?? 0
       if (live.pendingApprovals < announced) approvals.set(key, live.pendingApprovals)
-      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle" || held(view.parent, boxId)) continue
+      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle" || held(view, boxId)) continue
       enqueue(view.parent, "approval:" + key, async () => {
         const latest = host(boxId)?.agents.find(row => row.agentId === view.childId)?.live
-        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0) || held(view.parent, boxId)) return
+        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0) || held(view, boxId)) return
         const name = boxName(boxId), count = latest.pendingApprovals
         const text = "This child is waiting for " + count + " permission " + (count === 1 ? "approval" : "approvals") + " on " + name + ", so its turn cannot finish. The prompts also appear in your chat when the user opens this session; otherwise they are answered with :AgencyPermissions in the editor, or with agy permissions on the box. Tell the user; do not try to answer them yourself."
         const reply = await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId: view.childId, submissionId: randomUUID(), label: label(view.childId, name, "needs approval"), text })
