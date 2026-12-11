@@ -65,7 +65,7 @@ update_devbox_pin() {
   local new_version="$2"
 
   if [[ "$formula" == "tmux" ]]; then
-    echo "  devbox: tmux uses prebuilt Artifactory artifacts; build and publish them, then update setup.sh by hand"
+    echo "  devbox: tmux uses prebuilt Artifactory artifacts; build and publish them, then update setup.sh by hand (README.md, Devbox tool pins)"
     return
   fi
   if [[ ! -v "DEVBOX_PINS[$formula]" ]]; then

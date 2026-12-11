@@ -59,7 +59,7 @@ def main():
     urls = re.findall(rf'^({prefix}_[A-Z0-9_]+)_(TARBALL|ARTIFACT)_URL="([^"]*)"$', text, re.M)
     prebuilt = [name for name, _, url in urls if "${" + version_var + "}" not in url]
     if prebuilt:
-        print(f"  devbox: {version_var} not changed: {', '.join(prebuilt)} use prebuilt artifacts; build and publish them, then update their URL and SHA256 by hand", file=sys.stderr)
+        print(f"  devbox: {version_var} not changed: {', '.join(prebuilt)} use prebuilt artifacts; build and publish them, then update their URL and SHA256 by hand (README.md, Devbox tool pins)", file=sys.stderr)
         sys.exit(3)
     updated = text
     for name, kind, url in urls:

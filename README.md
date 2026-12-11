@@ -194,3 +194,50 @@ Devbox initialization clones this repo and runs `bootstrap.sh`, which sets up ev
 - `brew-sync` (incremental) or `home/bin/upgrade` (full upgrade)
 - `vivid generate sodium`
 - `fast-theme home/.config/zsh/sodium`
+
+### Devbox tool pins
+
+Devboxes install their command-line tools from `~/stripe/dotfiles/setup.sh` (the `dotfiles/moon` repository), which pins each tool's version, download URL and SHA-256 per architecture. `home/bin/upgrade <formula>` upgrades the Homebrew formula on the laptop and then runs `home/bin/upgrade-devbox-pin`, which bumps the matching pin in `setup.sh`, takes each release asset's SHA-256 from its GitHub digest, updates the version that `test/setup_test.sh` asserts, and commits both files once the setup tests pass. It does this for Neovim, lua-language-server, efm-langserver and tree-sitter-cli, whose devbox builds are upstream release downloads.
+
+Two devbox builds are not published upstream, so `upgrade` refuses to bump them and leaves `setup.sh` unchanged: unison for Linux arm64, and tmux for both Linux architectures. Each is built by hand on a devbox, published to Stripe Artifactory under `thirdparty-managed`, and pinned by its content-addressed URL. Unison must match the laptop's Homebrew version on every devbox, because the work-notes sync needs the same Unison version at both ends, so build the arm64 binary before upgrading unison on the laptop. Every current devbox is arm64.
+
+#### Unison for Linux arm64
+
+The x86_64 devbox build is upstream's `unison-<version>-ubuntu-22.04-x86_64-static.tar.gz` release asset. The arm64 build is compiled from the release's source on an arm64 devbox with Ubuntu's OCaml, which was 4.14.1 for 2.54.0. The laptop's Homebrew Unison uses OCaml 5, and the two sync with each other.
+
+On an arm64 devbox:
+
+```sh
+v=2.54.0
+sudo apt-get update
+sudo DEBIAN_FRONTEND=noninteractive apt-get install -y build-essential ocaml-nox curl ca-certificates
+mkdir -p ~/unison-$v-build && cd ~/unison-$v-build
+curl -fsSLO https://github.com/bcpierce00/unison/archive/refs/tags/v$v.tar.gz
+tar xzf v$v.tar.gz && cd unison-$v
+make tui
+src/unison -version
+strip src/unison
+cp src/unison ~/unison-$v-linux-aarch64
+sha256sum ~/unison-$v-linux-aarch64
+```
+
+`make tui` builds the text-only binary; the GTK and macOS GUIs are skipped. `src/unison -version` should print `unison version <version> (ocaml 4.14.1)`. The published artifact is the bare binary, not a tarball.
+
+On the laptop, copy the binary and publish it:
+
+```sh
+scp <devbox-host>:unison-$v-linux-aarch64 ~/Downloads/
+pay artifact:upload ~/Downloads/unison-$v-linux-aarch64 --json \
+  --name unison/unison-$v-linux-aarch64 --owner js-infra \
+  --description "Unison file synchronizer $v for Linux aarch64" \
+  --source "Built from https://github.com/bcpierce00/unison/releases/tag/v$v on aarch64 devbox" \
+  --version "$v"
+```
+
+The artifact URL is `https://artifactory-content.stripe.build/artifactory/thirdparty-managed/unison/unison-<version>-linux-aarch64/<sha256>/unison-<version>-linux-aarch64`. On a devbox, download that URL, check it with `sha256sum -c` against the binary's SHA-256, and run it with `-version` before changing `setup.sh`. Then set `UNISON_VERSION`, `UNISON_AARCH64_ARTIFACT_URL` and `UNISON_AARCH64_ARTIFACT_SHA256`, set `UNISON_X86_64_TARBALL_SHA256` from the GitHub digest of the new x86_64 release asset, and update the Unison file names that `test/setup_test.sh` asserts. Stop the devbox sync loops before upgrading either end.
+
+#### tmux for Linux
+
+tmux publishes only source, so both architectures are built on a devbox of that architecture, from the release tarball checked against Homebrew's SHA-256 for it. The 3.8a arm64 build used `./configure --disable-utf8proc --disable-jemalloc` and linked `libevent_core` statically from Ubuntu's `libevent-dev`, with `libevent-dev`, `bison` and `m4` fetched by `apt-get download` and unpacked with `dpkg -x` instead of installed. `configure` needs bison and m4 only for its yacc check; the source tarball already includes the generated parser. The extracted libevent package's `pkg-config` file names `/usr` as its prefix, so pass its headers and archive through `LIBEVENT_CORE_CFLAGS` and `LIBEVENT_CORE_LIBS`. Strip the binary, so that its only runtime libraries are glibc, `libtinfo`, `libm` and `libresolv`.
+
+The artifact is `tmux-<version>-linux-<arch>.tar.gz`, containing only a root-owned executable named `tmux`, published with `pay artifact:upload` as `tmux/tmux-<version>-linux-<arch>.tar.gz` like Unison. Before publishing, start a private server with the deployed config (`tmux -f ~/.config/tmux/tmux.conf -L <test-socket> new-session -d`) and run `tests/tmux/test_hop_integration.py` with the candidate first on `PATH`. `setup.sh` pins tmux per architecture, so one architecture can move to a new version while the other stays. The build receipts for 3.8 and 3.8a, with the exact package versions, are in `~/stripe/work/projects/dotfiles/tmux-3.8*-upgrade-evidence/artifact-receipts.json`.
