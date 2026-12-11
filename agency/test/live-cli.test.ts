@@ -81,3 +81,13 @@ test("agy delegate outside an Agency agent fails as INVALID", async t => {
   const f = await liveHandlerFixture(t), result = await cli(f)(["delegate", "list"])
   assert.deepEqual([result.code, result.reply.ok, result.reply.error.code, result.reply.error.message], [64, false, "INVALID", "agy delegate must run inside an Agency agent"])
 })
+
+test("permissions decide is refused inside an Agency agent", async t => {
+  const saved = process.env.AGENCY_AGENT_ID
+  process.env.AGENCY_AGENT_ID = randomUUID()
+  t.after(() => { if (saved === undefined) delete process.env.AGENCY_AGENT_ID; else process.env.AGENCY_AGENT_ID = saved })
+  const f = await liveHandlerFixture(t), starts: number[] = []
+  const result = await cli(f, async () => { starts.push(1); throw new Error("the Handler must not be contacted") })(["permissions", "decide", "--input-json", JSON.stringify({ ref: { agentId: randomUUID(), requestId: "1" }, optionId: "allow" })])
+  assert.deepEqual([result.code, result.reply.ok, result.reply.error.code, result.reply.error.message], [64, false, "INVALID", "agy permissions decide cannot run inside an Agency agent"])
+  assert.deepEqual(starts, [])
+})

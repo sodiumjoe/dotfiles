@@ -134,6 +134,7 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
     case "models": { parse(argv, [], 0, "models"); await live(true); return call({ op: "models" }) }
     case "permissions": {
       if (argv[1] === "decide") {
+        if (process.env.AGENCY_AGENT_ID) throw new RequestError("INVALID", "agy permissions decide cannot run inside an Agency agent")
         const { flags } = parse(argv.slice(1), ["--input-json"], 0, "permissions decide --input-json JSON")
         let input: Record<string, unknown>
         try { input = object(await readInputJson(flags.get("--input-json"), deps)) } catch (error) { if (error instanceof AgentError && error.code === "INPUT_TOO_LARGE") throw error; throw new RequestError("INVALID", "--input-json must be an object with ref and optionId") }
