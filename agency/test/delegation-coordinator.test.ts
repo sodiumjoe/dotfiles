@@ -1192,18 +1192,47 @@ test("a laptop parent whose Handler does not understand child-offer-set is not p
   assert.equal(sent("child-offer-set").length, 1)
 })
 
-test("the needs-approval message is sent when the box's offers cannot be read after a capable first read", { timeout: 5000 }, async () => {
-  let failing = false
+test("the needs-approval message is sent after five minutes when the box's offers cannot be read after a capable first read", { timeout: 5000 }, async () => {
+  let failing = false, clock = T0
   const child = agent(126), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 0)])]
-  const { boxes, coordinator, sent } = world(hosts, { parentRow: watched(1), local: (_hostId, payload) => payload.op === "child-offers" && failing ? Promise.reject(new RequestError("UNAVAILABLE", "climate-agency-0001 did not answer in time")) : undefined })
+  const { boxes, coordinator, sent } = world(hosts, { now: () => clock, parentRow: watched(1), local: (_hostId, payload) => payload.op === "child-offers" && failing ? Promise.reject(new RequestError("UNAVAILABLE", "climate-agency-0001 did not answer in time")) : undefined })
   boxes.set(boxId(1), [view(child, parentA)])
   coordinator.changed(boxId(1))
   await until(async () => pushes(sent).length ? true : undefined)
   await pause(30)
-  assert.equal(sent("deliver").length, 0)
   failing = true
   hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
   coordinator.changed(boxId(1))
+  await until(async () => sent("child-offers").length === 2 ? true : undefined)
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  clock += 300000
+  coordinator.tick()
   const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
   assert.match(String(notice!.payload.label), / · needs approval\]$/)
+})
+
+for (const via of ["changed", "tick"] as const) test("a cached child's first approval is held while a prompt-capable editor has the parent open, seen through " + via, { timeout: 5000 }, async () => {
+  let clock = T0
+  const child = agent(127), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 0)])]
+  const { boxes, offers, coordinator, sent } = world(hosts, { now: () => clock, parentRow: watched(1) })
+  boxes.set(boxId(1), [view(child, parentA)])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  await pause(30)
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
+  if (via === "changed") coordinator.changed(boxId(1)); else coordinator.tick()
+  await pause(100)
+  assert.equal(sent("deliver").length, 0)
+  clock += 299999
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  clock += 1
+  coordinator.tick()
+  await until(async () => sent("deliver").length ? true : undefined)
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 1)
 })

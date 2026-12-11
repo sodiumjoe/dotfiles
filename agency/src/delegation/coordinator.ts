@@ -98,7 +98,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   const marked = new Map<string, Set<string>>(), queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
   const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
   const modal = new Map<string, boolean>(), modes = new Map<string, ModeRecord>()
-  const offered = new Map<string, BoxOffers>(), firstSeen = new Map<string, number>(), pushed = new Map<string, Pushed>(), legacy = new Map<string, string | null>(), marks = new Map<string, string>()
+  const offered = new Map<string, BoxOffers>(), answered = new Set<string>(), rises = new Map<string, number>(), pushed = new Map<string, Pushed>(), legacy = new Map<string, string | null>(), marks = new Map<string, string>()
   let seq = 0
   const seen = new Map<string, boolean>(), epoch = new Map<string, number>(), fresh = new Map<string, number | undefined>(), idleSince = new Map<string, number>()
   let recoveredAt = now()
@@ -184,28 +184,21 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       const reply = await input.request(boxId, { op: "child-offers" }), children = new Map<string, ChildOffer[]>()
       if (Array.isArray(reply.children)) for (const item of reply.children) if (record(item) && typeof item.childId === "string" && Array.isArray(item.offers)) children.set(item.childId, item.offers.filter(record) as unknown as ChildOffer[])
       next = { generation: typeof reply.handlerGeneration === "string" ? reply.handlerGeneration : null, children }
+      answered.add(boxId)
     } catch (error) {
       if (message(error) !== UNSUPPORTED) return
+      answered.delete(boxId)
       next = { generation: null, children: new Map() }
     }
     if (!host(boxId)) return
-    const previous = offered.get(boxId), at = now()
+    const previous = offered.get(boxId)
     offered.set(boxId, next)
-    const live = new Set<string>()
-    for (const known of offered.values()) for (const offers of known.children.values()) for (const offer of offers) {
-      let key: string
-      try { key = permissionKey(offer.ref) } catch { continue }
-      live.add(key)
-      if (!firstSeen.has(key)) firstSeen.set(key, at)
-    }
-    for (const key of firstSeen.keys()) if (!live.has(key)) firstSeen.delete(key)
     const force = !previous || previous.generation !== next.generation
     for (const parent of parentsOf(cache.get(boxId) ?? [])) push(parent, force)
   }
-  const held = (view: ChildView, boxId: string): boolean => {
-    if (legacy.has(view.parent.hostId) || (input.parentRow?.(view.parent)?.live?.promptEditors ?? 0) <= 0) return false
-    const at = now(), shown = collect(view.parent).filter(item => item.boxId === boxId && item.offer.childId === view.childId)
-    return shown.length > 0 && !shown.some(item => at - (firstSeen.get(item.key) ?? at) >= LATE_MS)
+  const held = (parent: ParentLink, boxId: string, key: string): boolean => {
+    const rise = rises.get(key)
+    return rise !== undefined && now() - rise < LATE_MS && answered.has(boxId) && !legacy.has(parent.hostId) && (input.parentRow?.(parent)?.live?.promptEditors ?? 0) > 0
   }
   async function deliverOutbox(boxId: string, childId: string): Promise<void> {
     const view = current(boxId, childId)
@@ -248,15 +241,18 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       if (view.stopped || !live) continue
       const key = view.childId + ":" + live.providerGeneration, announced = approvals.get(key) ?? 0
       if (live.pendingApprovals < announced) approvals.set(key, live.pendingApprovals)
-      if (live.pendingApprovals <= announced || (input.activity?.(view.parent) ?? "idle") !== "idle" || held(view, boxId)) continue
+      if (live.pendingApprovals <= announced) { rises.delete(key); continue }
+      if (!rises.has(key)) rises.set(key, now())
+      if ((input.activity?.(view.parent) ?? "idle") !== "idle" || held(view.parent, boxId, key)) continue
       enqueue(view.parent, "approval:" + key, async () => {
         const latest = host(boxId)?.agents.find(row => row.agentId === view.childId)?.live
-        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0) || held(view, boxId)) return
+        if (!latest || latest.providerGeneration !== live.providerGeneration || latest.pendingApprovals <= (approvals.get(key) ?? 0) || held(view.parent, boxId, key)) return
         const name = boxName(boxId), count = latest.pendingApprovals
         const text = "This child is waiting for " + count + " permission " + (count === 1 ? "approval" : "approvals") + " on " + name + ", so its turn cannot finish. The prompts also appear in your chat when the user opens this session; otherwise they are answered with :AgencyPermissions in the editor, or with agy permissions on the box. Tell the user; do not try to answer them yourself."
         const reply = await input.request(view.parent.hostId, { op: "deliver", parentAgentId: view.parent.agentId, childId: view.childId, submissionId: randomUUID(), label: label(view.childId, name, "needs approval"), text })
         if (reply.state === "gone") return
         approvals.set(key, count)
+        rises.delete(key)
       })
     }
   }
@@ -417,10 +413,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   }
   const forget = (): void => {
     const known = new Set(input.hosts().map(value => value.hostId)), withdrawn: ChildView[] = []
-    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting, ...offered.keys(), ...marks.keys(), ...legacy.keys()])) {
+    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting, ...offered.keys(), ...answered, ...marks.keys(), ...legacy.keys()])) {
       if (known.has(hostId) || hostId === input.hostId) continue
       if (offered.delete(hostId)) withdrawn.push(...cache.get(hostId) ?? [])
-      marks.delete(hostId); legacy.delete(hostId)
+      marks.delete(hostId); legacy.delete(hostId); answered.delete(hostId)
       for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) { parents.delete(childId); marked.delete(childId); modes.delete(childId) }
       cache.delete(hostId); listed.delete(hostId); modal.delete(hostId); unreadable.delete(hostId); stale.delete(hostId)
       seen.delete(hostId); epoch.delete(hostId); fresh.delete(hostId); idleSince.delete(hostId)
