@@ -71,3 +71,16 @@ test("parseParentOffer round-trips a reduced offer and rejects an extra key", ()
   assert.throws(() => parseParentOffer({ ...value, extra: 1 }), (error: unknown) => error instanceof RequestError && error.code === "INVALID")
   assert.throws(() => parseParentOffer({ ...value, ref: { ...value.ref, extra: 1 } }), (error: unknown) => error instanceof RequestError && error.code === "INVALID")
 })
+
+
+test("reduceOffer output always round-trips through parseParentOffer", () => {
+  const options = Array.from({ length: 129 }, (_, index) => ({ optionId: "o" + index, name: "n\ud800" + index, kind: "allow_once", _meta: { big: "x".repeat(100000) } }))
+  const odd = offer({ kind: "exec\ncute", rawInput: { command: "run\ud800" } }, { title: "title\udc00", options: [{ optionId: "bad\nid", name: "x", kind: "allow_once" }, { optionId: "x".repeat(300), name: "x", kind: "allow_once" }, ...options] as never, toolCallId: "c".repeat(400), originCwd: "/" + "d".repeat(6000) })
+  const reduced = reduceOffer(odd)
+  assert.equal(reduced.options.length, 128)
+  assert.deepEqual(Object.keys(reduced.options[0]!), ["optionId", "name", "kind"])
+  assert.equal(reduced.kind, null)
+  assert.ok(reduced.title.isWellFormed() && reduced.summary.isWellFormed() && reduced.options.every(option => (option.name as string).isWellFormed()))
+  const wrapped = { ...reduced, childId: randomUUID(), box: "b" }
+  assert.deepEqual(parseParentOffer(JSON.parse(JSON.stringify(wrapped))), wrapped)
+})

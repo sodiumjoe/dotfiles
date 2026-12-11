@@ -12,8 +12,8 @@ const TITLE_BYTES = 1024
 const OPTION_NAME_BYTES = 256
 const MAX_OPTIONS = 128
 
-function cut(value: string, limit: number): string {
-  const bytes = Buffer.from(value)
+function cut(raw: string, limit: number): string {
+  const value = raw.toWellFormed(), bytes = Buffer.from(value)
   if (bytes.length <= limit) return value
   let end = limit
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--
@@ -34,16 +34,36 @@ function lines(subject: JsonObject): string[] {
   return result
 }
 
+function valid(value: unknown): string | null {
+  try { return text(value) } catch { return null }
+}
+function reducedOptions(options: JsonObject[]): JsonObject[] {
+  const result: JsonObject[] = []
+  for (const option of options) {
+    if (result.length >= MAX_OPTIONS) break
+    const optionId = valid(option.optionId), kind = valid(option.kind)
+    if (optionId === null || kind === null) continue
+    result.push({ optionId, name: cut(typeof option.name === "string" ? option.name : "", OPTION_NAME_BYTES), kind })
+  }
+  return result
+}
+function reducedCwd(value: string): string {
+  try { return absolutePath(value) } catch { return "/" }
+}
+function reducedCallId(value: string): string {
+  return valid(value) ?? (cut(value.replace(/[\x00-\x1f\x7f-\x9f]/gu, ""), 256) || "unknown")
+}
+
 export function reduceOffer(offer: PermissionOffer): ChildOffer {
   const subject = offer.subject
   return {
     ref: offer.ref,
     title: cut(offer.title, TITLE_BYTES),
     summary: cut(lines(subject).join("\n"), SUMMARY_BYTES),
-    options: offer.options.map(option => typeof option.name === "string" ? { ...option, name: cut(option.name, OPTION_NAME_BYTES) } : option),
-    originCwd: offer.originCwd,
-    toolCallId: offer.toolCallId,
-    kind: typeof subject.kind === "string" ? subject.kind : null,
+    options: reducedOptions(offer.options),
+    originCwd: reducedCwd(offer.originCwd),
+    toolCallId: reducedCallId(offer.toolCallId),
+    kind: valid(subject.kind),
   }
 }
 
