@@ -74,7 +74,7 @@ export function createHostRouter(input: { hostId: string; inventory: { list(): P
     close() { if (closed) return; closed = true; relay = undefined; for (const flight of connections.values()) void flight.then(transport => transport.close(), () => undefined); connections.clear() }
   }
 }
-export function registerHostRouter(input: { bridge: HandlerBridge; router: HostRouter }): { unregister(): void; owners(): number; upward(payload: unknown, signal?: AbortSignal): Promise<unknown> } {
+export function registerHostRouter(input: { bridge: HandlerBridge; router: HostRouter; onOwners?(count: number): void }): { unregister(): void; owners(): number; upward(payload: unknown, signal?: AbortSignal): Promise<unknown> } {
   const owners: Array<{ peer: Parameters<typeof requestBridgeRead>[0]; send(route: HostRoute, signal?: AbortSignal): Promise<unknown> }> = []
   let remove: (() => void) | undefined
   const relay = (route: HostRoute, signal?: AbortSignal) => {
@@ -90,9 +90,11 @@ export function registerHostRouter(input: { bridge: HandlerBridge; router: HostR
       const owner = { peer, send: (route: HostRoute, signal?: AbortSignal) => requestBridgeRead(peer, isRoutedRead(route.channel) ? "host-route-read" : "host-route", route, { ...(signal ? { signal } : {}) }) }
       owners.push(owner)
       remove ??= input.router.setRelay(relay)
+      input.onOwners?.(owners.length)
       void peer.closed.then(() => {
         owners.splice(owners.indexOf(owner), 1)
         if (!owners.length) { remove?.(); remove = undefined }
+        input.onOwners?.(owners.length)
       })
       return { registered: true }
     }

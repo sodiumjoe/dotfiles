@@ -60,3 +60,15 @@ test("the roster shows pending approvals and attached editors for a live agent",
   assert.equal((await live()).pendingApprovals, 0)
   await f.verifyZeroSurvivors()
 })
+test("only editors that declare child permissions count as prompt editors", async t => {
+  const f = await liveHandlerFixture(t), a = await f.connect(), b = await f.connect()
+  await a.request("initialize", { protocolVersion: 1, clientCapabilities: { _meta: { agency: "yes" } } })
+  await b.request("initialize", { protocolVersion: 1, clientCapabilities: { _meta: { agency: { childPermissions: true } } } })
+  const s = await a.request("session/new", { cwd: f.workspace, mcpServers: [] }), sessionId = String(s.sessionId)
+  const live = async () => ((await a.request("agency/roster", {})).agents as JsonObject[]).find(row => row.agentId === sessionId.slice(7))!.live as JsonObject
+  const counts = async () => { const row = await live(); return [row.editors, row.promptEditors] }
+  assert.deepEqual(await counts(), [1, 0])
+  await b.request("session/load", { sessionId, cwd: f.workspace, mcpServers: [] })
+  assert.deepEqual(await counts(), [2, 1])
+  await f.verifyZeroSurvivors()
+})

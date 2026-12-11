@@ -40,11 +40,14 @@ import { dispatchLive } from "../live/dispatch.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
 import { RequestError } from "../live/errors.js"
 import { readBackendConfig } from "../agent/backend-config.js"
-import { createOutboxStore } from "../delegation/outbox.js"
+import { createOutboxStore, type ParentLink } from "../delegation/outbox.js"
+import type { PermissionRef } from "../agent/permission-types.js"
+import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
 import { DEFAULT_ROOTS } from "../delegation/checkout.js"
-import { acceptUpward, createCoordinator, parentActivity, type Coordinator } from "../delegation/coordinator.js"
+import { acceptUpward, createCoordinator, parentActivity, type Coordinator, type DelegateRequest } from "../delegation/coordinator.js"
+import { createOfferStore } from "../delegation/offer-store.js"
 import { createPool, runPay, sshStatus } from "../delegation/pool.js"
 import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
@@ -252,7 +255,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     if (termination || closing) await bridge.close()
     checkStartup()
     const servedCore = core
-    const outboxes = createOutboxStore(root)
+    const outboxes = createOutboxStore(root), offers = createOfferStore()
     const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
@@ -270,7 +273,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     bridge.register(["live-request"], async ({ payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)
-      if (DELEGATION_OPS.includes(String(value.op))) return delegationReply(String(value.op), value, servedBox, servedCore)
+      if (DELEGATION_OPS.includes(String(value.op))) return delegationReply(String(value.op), value, servedBox, servedCore, offers)
       if (!["excerpt", "permissions", "decide"].includes(String(value.op))) bridgeError("UNSUPPORTED_CAPABILITY")
       return dispatchRequest({ ...value, protocol: REQUEST_PROTOCOL, requestId: randomUUID() })
     })
@@ -286,7 +289,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const inventory = createHostInventory(root)
     router = createHostRouter({ hostId: options.paths.hostKey, inventory, local: (channel, payload, signal) => coreBridge.dispatch(channel, payload, signal ?? new AbortController().signal), connect: enrollment => connectBridge(enrollment, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"] }),
       upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator) })
-    const relay = registerHostRouter({ bridge, router })
+    const relay = registerHostRouter({ bridge, router, onOwners: count => { if (count === 0) offers.clear("withdrawn: lost connection to the laptop") } })
     const hosts = router
     const listing = createRemoteListing({
       run: () => runPayListing(),
@@ -316,7 +319,14 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       },
       request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
       pool, enrolled: async () => (await inventory.list()).map(value => value.hostname), log: event => events.append(event) })
-    delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop: () => remoteHosts.hosts().length > 0, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
+    const isLaptop = (): boolean => remoteHosts.hosts().length > 0
+    delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
+    const decideChild = async (parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> => {
+      const request: DelegateRequest = { op: "decide", parent, ref, optionId }
+      if (isLaptop()) return delegation.handle(request)
+      if (relay.owners() === 0) throw new RequestError("UNAVAILABLE", "not connected to the laptop")
+      return unwrapReply(await relay.upward(request))
+    }
     coordinatorTimer = setInterval(() => { try { delegation.tick() } catch {} }, 60000)
     coordinatorTimer.unref()
     const tableCore = core
@@ -341,7 +351,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => remoteHosts.hosts(), requests: remoteRequests, ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => remoteHosts.hosts(), requests: remoteRequests, hostId: options.paths.hostKey, offers, decideChild, ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }

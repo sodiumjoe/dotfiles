@@ -5,8 +5,10 @@ import { RequestError } from "../live/errors.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
 import type { Box } from "./box.js"
 import { deliverToParent } from "./deliver.js"
+import type { OfferStore } from "./offer-store.js"
+import { parseOfferSet } from "./offers.js"
 
-export const DELEGATION_OPS = ["child-start", "child-ask", "child-stop", "children", "child-offers", "child-mark", "deliver"]
+export const DELEGATION_OPS = ["child-start", "child-ask", "child-stop", "children", "child-offers", "child-mark", "child-offer-set", "deliver"]
 const LONG_TEXT_BYTES = 262144
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
@@ -21,7 +23,7 @@ export function validated<T>(parse: () => T): T {
   try { return parse() } catch (error) { if (error instanceof CatalogError) return invalid("invalid request payload"); throw error }
 }
 
-async function perform(op: string, value: Record<string, unknown>, box: Box, core: LiveCore): Promise<Record<string, unknown>> {
+async function perform(op: string, value: Record<string, unknown>, box: Box, core: LiveCore, offers: OfferStore): Promise<Record<string, unknown>> {
   if (op === "child-start") {
     const request = validated(() => {
       shape(value, ["childId", "parent", "depth", "task", "ref", "remote", "path"], ["backendId", "model", "mode", "inherit"])
@@ -49,6 +51,10 @@ async function perform(op: string, value: Record<string, unknown>, box: Box, cor
     })
     return box.mark(request.childId, request.submissionIds)
   }
+  if (op === "child-offer-set") {
+    offers.apply(validated(() => { shape(value, ["set"]); return parseOfferSet(value.set) }))
+    return { state: "applied" }
+  }
   const request = validated(() => {
     shape(value, ["parentAgentId", "childId", "submissionId", "label", "text"])
     return { parentAgentId: id(value.parentAgentId), childId: id(value.childId), submissionId: id(value.submissionId), label: text(value.label, 1024), text: longText(typeof value.text === "string" ? value.text.toWellFormed() : value.text, "text") }
@@ -56,8 +62,8 @@ async function perform(op: string, value: Record<string, unknown>, box: Box, cor
   return deliverToParent(core, request)
 }
 
-export async function delegationReply(op: string, value: Record<string, unknown>, box: Box, core: LiveCore): Promise<LiveReply> {
+export async function delegationReply(op: string, value: Record<string, unknown>, box: Box, core: LiveCore, offers: OfferStore): Promise<LiveReply> {
   const requestId = randomUUID()
-  try { return { protocol: REQUEST_PROTOCOL, requestId, ok: true, result: await perform(op, value, box, core) as never } }
+  try { return { protocol: REQUEST_PROTOCOL, requestId, ok: true, result: await perform(op, value, box, core, offers) as never } }
   catch (error) { return liveErrorReply({ requestId }, error) }
 }
