@@ -136,3 +136,19 @@ test("the laptop's name wiring reads on a change, retains on forget, and names r
   await names.settled()
   assert.deepEqual(calls, [beta])
 })
+
+test("an index read that finishes after its host is forgotten records nothing", async t => {
+  const hosts = [host(beta, "beta", "online", [row(b1)])]
+  let enrollments = [{ hostId: beta, hostname: "beta.example" }], release!: () => void, reads = 0
+  const held = new Promise<void>(resolve => { release = resolve })
+  const hub = await hubOn(t, () => hosts)
+  const names = createLaptopNames({ hub, remotes: () => hosts, inventory: { list: async () => enrollments }, request: async () => { reads++; await held; return index([b1, "scout"]) } })
+  names.changed(beta)
+  while (reads === 0) await new Promise(resolve => setImmediate(resolve))
+  enrollments = []
+  await names.forgotten()
+  release()
+  await names.settled()
+  assert.equal(hub.names(beta).size, 0)
+  assert.equal(hub.supports(beta), false)
+})

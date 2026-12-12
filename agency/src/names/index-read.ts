@@ -66,6 +66,7 @@ export function createNameSync(input: { hub: NameHub; hosts(): RemoteHost[]; enr
         if (error instanceof RequestError || !(error instanceof Error) || error.message !== "UNSUPPORTED_CAPABILITY") throw error
         answer = "unsupported"
       }
+      if (!(await input.enrolled()).includes(hostId)) return
       await input.hub.record(hostId, answer, requestedAt)
     } catch (error) { input.log?.({ type: "names_index_failed", hostId, message: failure(error) }) }
   }
