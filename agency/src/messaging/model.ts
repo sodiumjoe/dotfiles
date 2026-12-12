@@ -93,7 +93,7 @@ export function parseItem(raw: unknown): MessageItem {
   const hop = count(value.hop)
   if (hop > HOP_LIMIT) return invalid()
   if (typeof value.nonce !== "string" || !NONCE.test(value.nonce)) return invalid()
-  if (typeof value.text !== "string" || !value.text.isWellFormed() || Buffer.byteLength(value.text) > MESSAGE_TEXT_BYTES) return invalid()
+  if (typeof value.text !== "string" || !value.text.isWellFormed() || Buffer.byteLength(value.text) > MESSAGE_TEXT_BYTES || value.text.includes(value.nonce)) return invalid()
   if (typeof value.createdAt !== "string" || typeof value.final !== "boolean") return invalid()
   if (typeof value.status !== "string" || !STATUSES.includes(value.status as ReplyStatus)) return invalid()
   if (value.stopReason !== null && (typeof value.stopReason !== "string" || Buffer.byteLength(value.stopReason) > 64)) return invalid()
