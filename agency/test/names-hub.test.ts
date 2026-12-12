@@ -104,7 +104,7 @@ test("a UUID of a live agent on an older host reports the older build", async t 
   listed.hosts = [remote(beta, "beta"), remote(gamma, "gamma", [row(g1)], "outdated")]
   await assert.rejects(hub.resolve(g1), older)
   listed.hosts = [remote(beta, "beta"), remote(gamma, "gamma", [row(g1)])]
-  await assert.rejects(hub.resolve(g1), rejects("NOT_FOUND", "agent " + g1 + " is not known on any host"))
+  assert.deepEqual(await hub.resolve(g1), { agentId: g1, hostId: gamma, host: "gamma", name: null })
   await assert.rejects(hub.resolve(b1), rejects("NOT_FOUND", "agent " + b1 + " is not known on any host"))
 })
 
@@ -146,11 +146,12 @@ test("an agent in an online host's live rows but not yet in its index resolves t
   const { hub, clock, listed } = await setup(t)
   const unknown = (agentId: string) => rejects("NOT_FOUND", "agent " + agentId + " is not known on any host")
   listed.hosts = [remote(beta, "beta", [row(b1), row(b2)]), remote(gamma, "gamma", [row(g1)])]
-  await assert.rejects(hub.resolve(b2), unknown(b2))
+  assert.deepEqual(await hub.resolve(b2), { agentId: b2, hostId: beta, host: "beta", name: null })
   await hub.record(beta, answer([b1, "hubble"]), clock.now)
   assert.deepEqual(await hub.resolve(b2), { agentId: b2, hostId: beta, host: "beta", name: null })
   assert.deepEqual(await hub.resolve(b1), { agentId: b1, hostId: beta, host: "beta", name: "hubble" })
-  listed.hosts = [remote(beta, "beta", [row(b1), row(b2)], "offline"), remote(gamma, "gamma", [row(g1)])]
+  assert.deepEqual(await hub.resolve(g1), { agentId: g1, hostId: gamma, host: "gamma", name: null })
+  listed.hosts = [remote(beta, "beta", [row(b1), row(b2)], "offline"), remote(gamma, "gamma", [row(g1)], "offline")]
   await assert.rejects(hub.resolve(b2), unknown(b2))
   await assert.rejects(hub.resolve(g1), unknown(g1))
 })
