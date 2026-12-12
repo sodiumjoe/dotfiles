@@ -16,6 +16,7 @@ export type Naming = {
   resolve(target: string, scope: "local" | "any"): Promise<AgentAddress>
   name(request: NameRequest): Promise<AgentAddress>
   hostLabel(): Promise<string>
+  release(agentId: string): Promise<void>
   answerUpward(payload: unknown, sourceHostId: string): Promise<LiveReply>
 }
 
@@ -91,11 +92,7 @@ export function createNaming(input: { hostId: string; store: NameStore; hub: Nam
     if (scope === "local" && address.hostId !== input.hostId) throw new RequestError("INVALID", "agent " + (address.name ?? address.agentId) + " is on " + address.host + ", not on this host")
     return address
   }
-  const name = async (request: NameRequest): Promise<AgentAddress> => {
-    const value = request.name === null ? null : parseName(request.name)
-    const { agentId } = await resolve(request.target, "local")
-    if (request.callerAgentId !== undefined && request.callerAgentId !== agentId) throw new RequestError("INVALID", ONLY_SELF)
-    if (await input.role() !== "devbox") return labelled(await input.hub.claim(input.hostId, agentId, value))
+  const claimUpward = async (agentId: string, value: string | null): Promise<ConfirmedNames> => {
     const result = await ask({ op: "claim", agentId, name: value })
     if (result.state !== "claimed") return invalidReply()
     const agent = parseAddress(result.agent)
@@ -103,18 +100,32 @@ export function createNaming(input: { hostId: string; store: NameStore; hub: Nam
     let confirmed: ConfirmedNames
     try { confirmed = parseConfirmedNames(result.confirmed) } catch { return invalidReply() }
     if (confirmed.hostLabel !== null && confirmed.hostLabel !== agent.host) return invalidReply()
+    return confirmed
+  }
+  const name = async (request: NameRequest): Promise<AgentAddress> => {
+    const value = request.name === null ? null : parseName(request.name)
+    const { agentId } = await resolve(request.target, "local")
+    if (request.callerAgentId !== undefined && request.callerAgentId !== agentId) throw new RequestError("INVALID", ONLY_SELF)
+    if (await input.role() !== "devbox") return labelled(await input.hub.claim(input.hostId, agentId, value))
+    const confirmed = await claimUpward(agentId, value)
     await input.store.set(agentId, value)
     await input.store.confirm(confirmed)
     return here(agentId, value)
   }
+  const release = async (agentId: string): Promise<void> => {
+    if (await input.role() !== "devbox" || input.owners() === 0) return
+    await input.store.confirm(await claimUpward(agentId, null))
+  }
+  const serially = <T>(action: () => Promise<T>): Promise<T> => {
+    const claim = claims.then(action)
+    claims = claim.catch(() => undefined)
+    return claim
+  }
   return {
     resolve,
     hostLabel: () => input.hostLabel(),
-    name(request) {
-      const claim = claims.then(() => name(request))
-      claims = claim.catch(() => undefined)
-      return claim
-    },
+    name: request => serially(() => name(request)),
+    release: agentId => serially(() => release(agentId)),
     async answerUpward(payload, sourceHostId) {
       const requestId = randomUUID()
       try {

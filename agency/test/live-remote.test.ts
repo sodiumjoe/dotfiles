@@ -166,3 +166,28 @@ test("the runtime bridge forwards a devbox's names requests, and the devbox repo
   assert.deepEqual([resolved.state, resolved.agent.agentId, resolved.agent.host], ["resolved", a, "climate"])
   await f.verifyZeroSurvivors()
 })
+
+test("forgetting a named agent on a connected devbox frees its name on the laptop, and a failure does not fail the forget", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, b = (await f.start()).agentId, seen: unknown[] = []
+  let refuse = false
+  transport.peer.onRequest(async (channel, payload) => {
+    if (channel !== "names") throw new Error("unexpected " + channel)
+    seen.push(payload)
+    if (refuse) throw new Error("UNSUPPORTED_CAPABILITY")
+    const { agentId, name } = payload as { agentId: string; name: string | null }
+    return { protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result: { state: "claimed", agent: { agentId, hostId: f.paths.hostKey, host: "climate", name }, confirmed: { hostLabel: "climate", names: [] } } }
+  })
+  await f.request({ op: "name", target: a, name: "scout" })
+  await f.request({ op: "name", target: b, name: "ranger" })
+  for (const agentId of [a, b]) { await f.prompt(agentId, "hello"); await f.stop(agentId) }
+  assert.deepEqual(await f.forget(a), { state: "forgotten", agentId: a })
+  assert.deepEqual(seen.slice(2), [{ op: "claim", agentId: a, name: null }])
+  refuse = true
+  assert.deepEqual(await f.forget(b), { state: "forgotten", agentId: b })
+  assert.deepEqual(seen.slice(3), [{ op: "claim", agentId: b, name: null }])
+  assert.deepEqual((await f.events()).filter(event => event.type === "name_release_failed").map(event => [event.agentId, event.message]), [[b, OLD_LAPTOP]])
+  assert.equal((await createNameStore(f.paths.persistentRoot).list()).size, 0)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})

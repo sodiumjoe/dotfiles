@@ -34,7 +34,7 @@ import { stopAgent } from "./stop.js"
 export type StartRequest = { agentId: string; backendId?: ProviderId; cwd: string; settings?: RequestedSettings; model?: string; mode?: string; environment: LaunchEnvironment; nativeParams?: JsonObject }
 export type PromptResult = { state: "prompt"; agentId: string; submissionId: string; stopReason: StopReason; text: string }
 export type LiveObservation = ConversationObservation & { native: ProviderSession; backendId: ProviderId }
-export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; homes: SessionHomes; events?: EventLog }
+export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; homes: SessionHomes; events?: EventLog; released?(agentId: string): Promise<void> }
 export type HandoffStatus = { fromGeneration: string; agents: string[]; pending: string[]; failed: Array<{ agentId: string } & RequestFailure> }
 export type LiveCoreDependencies = { processFactory?: typeof createAgentProcess; modelSource?: ModelSource; warmModels?: boolean }
 export type LiveCore = {
@@ -351,7 +351,10 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
         const named = (await input.names.list()).has(agentId)
         if (!await roster.entry(agentId) && !named) throw missing(agentId)
         await input.index.remove(agentId)
-        if (named) await input.names.set(agentId, null)
+        if (named) {
+          await input.names.set(agentId, null)
+          await input.released?.(agentId).catch(error => events?.append({ type: "name_release_failed", agentId, message: (error instanceof Error ? error.message : String(error)).slice(0, 512) }))
+        }
         events?.append({ type: "agent_forgotten", agentId })
         return { state: "forgotten" as const, agentId }
       })

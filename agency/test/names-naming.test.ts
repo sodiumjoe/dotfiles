@@ -76,6 +76,22 @@ test("a devbox names through the laptop and keeps the confirmation", async t => 
   assert.equal(calls.length, 1)
 })
 
+test("a devbox releases a forgotten agent's name through the laptop only while connected", async t => {
+  const { state, calls, store, naming } = await setup(t, "devbox")
+  await naming.release(U)
+  assert.deepEqual(calls, [])
+  state.owners = 1
+  state.answer = async () => reply({ state: "claimed", agent: { agentId: U, hostId: own, host: "climate", name: null }, confirmed: { hostLabel: "climate", names: [] } })
+  await naming.release(U)
+  assert.deepEqual(calls, [{ op: "claim", agentId: U, name: null }])
+  assert.deepEqual(await store.confirmed(), { hostLabel: "climate", names: [] })
+  state.answer = async () => { throw new Error("UNSUPPORTED_CAPABILITY") }
+  await assert.rejects(naming.release(U), rejects("UNAVAILABLE", OLD_LAPTOP))
+  state.role = "standalone"
+  await naming.release(U)
+  assert.equal(calls.length, 2)
+})
+
 test("a devbox refuses naming when disconnected or when the laptop runs an older build", async t => {
   const { state, calls, store, naming } = await setup(t, "devbox")
   await assert.rejects(naming.name({ target: A, name: "hubble" }), rejects("UNAVAILABLE", NOT_CONNECTED))
