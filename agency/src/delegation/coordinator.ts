@@ -31,7 +31,7 @@ type Inherit = { backendId: ProviderId; mode: string }
 type ModeRecord = { modeSource: string; modeNote: string | null }
 type ModeNeed = "required" | "preferred" | "none"
 type BoxOffers = { generation: string | null; children: Map<string, ChildOffer[]> }
-type Pushed = { keys: Set<string>; refs: Map<string, string>; ok: boolean }
+type Pushed = { parent: ParentLink; keys: Set<string>; refs: Map<string, string>; ok: boolean }
 type Item = { key: string; boxId: string; offer: ParentOffer }
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
@@ -113,6 +113,12 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   const parentKey = (parent: ParentLink): string => parent.hostId + ":" + parent.agentId
   const parentsOf = (views: ChildView[]): ParentLink[] => [...new Map(views.map(view => [parentKey(view.parent), view.parent])).values()]
   const allParents = (): ParentLink[] => parentsOf([...cache.values()].flat())
+  const activeKeys = (): Set<string> => new Set(allParents().map(parentKey))
+  const withLeft = (targets: ParentLink[]): ParentLink[] => {
+    const found = new Map(targets.map(parent => [parentKey(parent), parent])), live = activeKeys()
+    for (const [key, last] of pushed) if ((last.keys.size || !last.ok) && !live.has(key)) found.set(key, last.parent)
+    return [...found.values()]
+  }
   const collect = (parent: ParentLink): Item[] => {
     const items: Item[] = []
     for (const [boxId, views] of cache) {
@@ -134,10 +140,12 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     const items = collect(parent), keys = new Set(items.map(item => item.key)), key = parentKey(parent), last = pushed.get(key)
     if (!force && last?.ok && last.keys.size === keys.size && [...keys].every(value => last.keys.has(value))) return
     const { offers, more } = boundSet(items.map(item => item.offer)), kept = new Set(offers)
-    const entry: Pushed = { keys, refs: new Map(items.filter(item => kept.has(item.offer)).map(item => [item.key, item.boxId])), ok: true }
+    const entry: Pushed = { parent, keys, refs: new Map(items.filter(item => kept.has(item.offer)).map(item => [item.key, item.boxId])), ok: true }
     pushed.set(key, entry)
     const set: OfferSet = { parentAgentId: parent.agentId, generation: input.generation, seq: ++seq, offers, more }
-    input.request(parent.hostId, { op: "child-offer-set", set: set as unknown as JsonObject }).catch(error => {
+    input.request(parent.hostId, { op: "child-offer-set", set: set as unknown as JsonObject }).then(() => {
+      if (!keys.size && pushed.get(key) === entry && !activeKeys().has(key)) pushed.delete(key)
+    }, error => {
       entry.ok = false
       if (message(error) !== UNSUPPORTED || legacy.has(parent.hostId)) return
       legacy.set(parent.hostId, parent.hostId === input.hostId ? input.generation : host(parent.hostId)?.handlerGeneration ?? null)
@@ -194,7 +202,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     const previous = offered.get(boxId)
     offered.set(boxId, next)
     const force = !previous || previous.generation !== next.generation
-    for (const parent of parentsOf(cache.get(boxId) ?? [])) push(parent, force)
+    for (const parent of withLeft(parentsOf(cache.get(boxId) ?? []))) push(parent, force)
   }
   const held = (parent: ParentLink, boxId: string, key: string): boolean => {
     const rise = rises.get(key)
@@ -423,6 +431,8 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       if (deleting.delete(hostId)) named.delete(hostId)
     }
     for (const parent of parentsOf(withdrawn)) push(parent, false)
+    const live = activeKeys()
+    for (const [key, last] of pushed) if (!known.has(last.parent.hostId) && last.parent.hostId !== input.hostId && !live.has(key)) pushed.delete(key)
   }
   const sweep = (pool: Pool, at: number): void => {
     for (const value of input.hosts()) {
@@ -498,7 +508,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       for (const failure of [...failures]) queueFailure(failure)
       for (const value of input.hosts()) if (value.state === "online" && pool(value) && (!cache.has(value.hostId) || stale.has(value.hostId) && !fresh.has(value.hostId)) && !reads.has(value.hostId)) void read(value.hostId).catch(() => undefined)
       for (const boxId of cache.keys()) queueApprovals(boxId)
-      for (const parent of allParents()) push(parent, false)
+      for (const parent of withLeft(allParents())) push(parent, false)
       const at = now()
       for (const [boxId, views] of cache) {
         const box = host(boxId)

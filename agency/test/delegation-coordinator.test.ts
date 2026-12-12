@@ -1085,6 +1085,25 @@ test("after the first read of a box every parent of its children gets a push, em
   assert.equal(pushes(sent, parentB).length, 1)
 })
 
+test("a parent whose only child leaves the box's listing gets an empty set, once", { timeout: 5000 }, async () => {
+  const child = agent(119), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  boxes.set(boxId(1), []); offers.set(boxId(1), [])
+  coordinator.changed(boxId(1))
+  const after = await until(async () => pushes(sent)[1])
+  assert.deepEqual(after.offers, [])
+  assert.ok(after.seq > before!.seq)
+  coordinator.tick()
+  coordinator.changed(boxId(1))
+  await until(async () => sent("child-offers").length === 3 ? true : undefined)
+  await pause(30)
+  assert.equal(pushes(sent).length, 2)
+})
+
 test("offers of a box that goes offline are withdrawn from its parents", { timeout: 5000 }, async () => {
   const child = agent(116), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
   const { boxes, offers, coordinator, sent } = world(hosts)
