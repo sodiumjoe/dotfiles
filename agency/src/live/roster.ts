@@ -5,7 +5,7 @@ import { absolutePath, id, object, providerId, type ProviderId } from "../config
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
 export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number }
-export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null }
+export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null; name?: string | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
 export type FirstPrompt = { state: "first-prompt"; agentId: string; text: string | null }
