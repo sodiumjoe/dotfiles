@@ -172,6 +172,8 @@ export function createNameHub(input: { root: string; hostId: string; local: Name
         if (cache.agents.some(agent => agent.agentId === target) || cache.reserved.some(entry => entry.agentId === target))
           return { agentId: target, hostId, host: label(hostId), name: effective(cache).get(target) ?? null }
       }
+      const live = input.hosts().find(host => host.hostId !== input.hostId && host.state === "online" && caches.get(host.hostId)?.supported === true && host.agents.some(row => row.agentId === target))
+      if (live) return { agentId: target, hostId: live.hostId, host: label(live.hostId), name: null }
       const older = olderHost(target)
       if (older) throw new RequestError("UNAVAILABLE", "host " + label(older.hostId) + " runs an older build; update this devbox")
       throw new RequestError("NOT_FOUND", "agent " + target + " is not known on any host")

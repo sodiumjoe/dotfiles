@@ -44,7 +44,7 @@ import { createOutboxStore, type ParentLink } from "../delegation/outbox.js"
 import type { PermissionRef } from "../agent/permission-types.js"
 import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
-import { NAME_OPS, answerIndex } from "../names/index-read.js"
+import { NAME_OPS, answerIndex, createLaptopNames, type LaptopNames } from "../names/index-read.js"
 import { createNameStore } from "../names/store.js"
 import { createNameHub } from "../names/hub.js"
 import { createHostLabel, createNaming, type Naming } from "../names/naming.js"
@@ -296,7 +296,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const inventory = createHostInventory(root)
     const role = createHostRole({ root, enrolled: async () => (await inventory.list()).length })
     router = createHostRouter({ hostId: options.paths.hostKey, inventory, local: (channel, payload, signal) => coreBridge.dispatch(channel, payload, signal ?? new AbortController().signal), connect: enrollment => connectBridge(enrollment, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"] }),
-      upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator) })
+      upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator),
+      names: (payload, _signal, sourceHostId) => naming ? naming.answerUpward(payload, sourceHostId) : bridgeError("HANDLER_UNAVAILABLE") })
     const relay = registerHostRouter({ bridge, router, onOwners: count => {
       if (count === 0) offers.clear("withdrawn: lost connection to the laptop")
       else void role.markRelayOwner().catch(error => events.append({ type: "relay_marker_failed", message: String(error).slice(0, 512) }))
@@ -306,6 +307,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       run: () => runPayListing(),
       onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
     })
+    let laptopNames: LaptopNames | undefined
     remotes = createRemoteRosters({
       list: () => inventory.list(),
       wait: async (hostId, after, waitMs) => text(object(await hosts.request({ hostId, channel: "live-wait", payload: { after, waitMs } }, undefined, waitMs + 5000)).revision),
@@ -315,9 +317,9 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         return { handlerGeneration: text(reply.handlerGeneration), agents: reply.agents as RosterRow[] }
       },
       listing,
-      forget: async hostId => { await inventory.forget(hostId); hosts.forget(hostId) },
+      forget: async hostId => { await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten() },
       log: event => events.append(event),
-      onChange: hostId => coordinator?.changed(hostId),
+      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId) },
     })
     const remoteHosts = remotes
     const label = createHostLabel({ role: () => role.role(), store: names })
@@ -325,6 +327,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     await hub.load()
     naming = createNaming({ hostId: options.paths.hostKey, store: names, hub, role: () => role.role(), hostLabel: label, known: agentId => servedCore.known(agentId), owners: () => relay.owners(),
       upward: payload => relay.upward(payload, AbortSignal.timeout(8000), "names") })
+    const servedNames = laptopNames = createLaptopNames({ hub, remotes: () => remoteHosts.hosts(), inventory, request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply), log: event => events.append(event) })
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
     const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, generation: options.generation, hosts: () => remoteHosts.hosts(), activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()),
       parentRow: parent => (parent.hostId === options.paths.hostKey ? servedCore.liveRows() : remoteHosts.hosts().find(value => value.hostId === parent.hostId)?.agents ?? []).find(row => row.agentId === parent.agentId) ?? null,
@@ -343,7 +346,10 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       if (relay.owners() === 0) throw new RequestError("UNAVAILABLE", "not connected to the laptop")
       return unwrapReply(await relay.upward(request))
     }
-    coordinatorTimer = setInterval(() => { try { delegation.tick() } catch {} }, 60000)
+    coordinatorTimer = setInterval(() => {
+      try { delegation.tick() } catch {}
+      try { servedNames.tick() } catch {}
+    }, 60000)
     coordinatorTimer.unref()
     const tableCore = core
     watchingTable = true
@@ -367,7 +373,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => remoteHosts.hosts(), requests: remoteRequests, hostId: options.paths.hostKey, offers, decideChild, ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, decideChild, ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }

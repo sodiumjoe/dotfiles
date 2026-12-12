@@ -3,10 +3,14 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
+import { stat } from "node:fs/promises"
+import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
+import { until } from "./control-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { connectHandlerBridge } from "../src/bridge/handler-client.js"
 import { createNameStore } from "../src/names/store.js"
+import { NOT_CONNECTED, OLD_LAPTOP } from "../src/names/naming.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
@@ -133,4 +137,32 @@ test("a remote answers the index read with indexed, named and live agents and ke
   assert.equal(bad.ok, false)
   assert.equal(bad.error.code, "INVALID")
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the runtime bridge forwards a devbox's names requests, and the devbox reports an older or absent laptop", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, seen: Array<[string, unknown]> = []
+  let refuse = false
+  transport.peer.onRequest(async (channel, payload) => {
+    seen.push([channel, payload])
+    if (refuse) throw new Error("UNSUPPORTED_CAPABILITY")
+    const confirmed = { hostLabel: "climate", names: [{ agentId: a, name: "scout" }] }
+    return { protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result: { state: "claimed", agent: { agentId: a, hostId: f.paths.hostKey, host: "climate", name: "scout" }, confirmed } }
+  })
+  const named = await f.request({ op: "name", target: a, name: "scout" }) as { state: string; agent: { agentId: string; host: string; name: string } }
+  assert.deepEqual([named.state, named.agent.agentId, named.agent.host, named.agent.name], ["named", a, "climate", "scout"])
+  assert.deepEqual(seen, [["names", { op: "claim", agentId: a, name: "scout" }]])
+  assert.equal((await createNameStore(f.paths.persistentRoot).list()).get(a), "scout")
+  refuse = true
+  assert.deepEqual(await f.failure(f.request({ op: "name", target: a, name: "scout2" })), { code: "UNAVAILABLE", message: OLD_LAPTOP })
+  transport.close(); await transport.closed
+  const absent = await until(async () => {
+    const failure = await f.failure(f.request({ op: "name", target: a, name: "scout2" }))
+    return failure.message === NOT_CONNECTED ? failure : undefined
+  }, 15000)
+  assert.equal(absent.code, "UNAVAILABLE")
+  const resolved = await f.request({ op: "resolve", target: "scout" }) as { state: string; agent: { agentId: string; host: string } }
+  assert.deepEqual([resolved.state, resolved.agent.agentId, resolved.agent.host], ["resolved", a, "climate"])
+  await f.verifyZeroSurvivors()
 })

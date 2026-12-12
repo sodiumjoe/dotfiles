@@ -129,3 +129,16 @@ test("retain drops the caches of hosts that left, and decorate names remote rows
   await assert.rejects(hub.resolve(b1), rejects("NOT_FOUND", "agent " + b1 + " is not known on any host"))
   assert.deepEqual(await hub.resolve(g1), { agentId: g1, hostId: gamma, host: "gamma", name: "gamma1" })
 })
+
+test("an agent in an online host's live rows but not yet in its index resolves to that host", async t => {
+  const { hub, clock, listed } = await setup(t)
+  const unknown = (agentId: string) => rejects("NOT_FOUND", "agent " + agentId + " is not known on any host")
+  listed.hosts = [remote(beta, "beta", [row(b1), row(b2)]), remote(gamma, "gamma", [row(g1)])]
+  await assert.rejects(hub.resolve(b2), unknown(b2))
+  await hub.record(beta, answer([b1, "hubble"]), clock.now)
+  assert.deepEqual(await hub.resolve(b2), { agentId: b2, hostId: beta, host: "beta", name: null })
+  assert.deepEqual(await hub.resolve(b1), { agentId: b1, hostId: beta, host: "beta", name: "hubble" })
+  listed.hosts = [remote(beta, "beta", [row(b1), row(b2)], "offline"), remote(gamma, "gamma", [row(g1)])]
+  await assert.rejects(hub.resolve(b2), unknown(b2))
+  await assert.rejects(hub.resolve(g1), unknown(g1))
+})
