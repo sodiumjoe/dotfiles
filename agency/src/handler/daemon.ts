@@ -325,7 +325,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const label = createHostLabel({ role: () => role.role(), store: names })
     const hub = createNameHub({ root, hostId: options.paths.hostKey, local: names, hosts: () => remoteHosts.hosts(), ownLabel: label })
     await hub.load()
-    naming = createNaming({ hostId: options.paths.hostKey, store: names, hub, role: () => role.role(), hostLabel: label, known: agentId => servedCore.known(agentId), owners: () => relay.owners(),
+    const servedNaming = naming = createNaming({ hostId: options.paths.hostKey, store: names, hub, role: () => role.role(), hostLabel: label, known: agentId => servedCore.known(agentId), owners: () => relay.owners(),
       upward: payload => relay.upward(payload, AbortSignal.timeout(8000), "names") })
     const servedNames = laptopNames = createLaptopNames({ hub, remotes: () => remoteHosts.hosts(), inventory, request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply), log: event => events.append(event) })
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
@@ -373,7 +373,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, decideChild, ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }

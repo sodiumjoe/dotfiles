@@ -6,6 +6,8 @@ local function valid_id(value)
         and value == value:lower()
 end
 
+M.valid_id = valid_id
+
 function M.uuid()
     local bytes, parts = assert(vim.uv.random(16)), {}
     for index = 1, 16 do
@@ -45,6 +47,7 @@ local function present(value) return value ~= nil and value ~= vim.NIL end
 function M.row(row)
     assert(type(row) == "table" and valid_id(row.agentId) and type(row.cwd) == "string" and row.cwd:sub(1, 1) == "/")
     assert(vim.tbl_contains({ "codex-acp", "claude-agent-acp" }, row.backendId))
+    assert(row.name == nil or row.name == vim.NIL or type(row.name) == "string")
     if present(row.live) then
         assert(type(row.live) == "table" and activities[row.live.activity])
         target({ agentId = row.agentId, handlerGeneration = row.live.handlerGeneration, providerGeneration = row.live.providerGeneration })
@@ -59,7 +62,7 @@ function M.view(row)
         launch = live and { handlerGeneration = live.handlerGeneration, providerGeneration = live.providerGeneration } or vim.NIL,
         settings = live and present(live.model) and { configValues = { model = live.model } } or {},
         title = present(row.title) and row.title or nil, lastActivityAt = present(row.lastActivityAt) and row.lastActivityAt or nil }
-    return { record = record, live = live ~= nil, display = live and { title = record.title, activity = live.activity == "working" and "working" or "idle" } or nil }
+    return { record = record, name = type(row.name) == "string" and row.name or nil, live = live ~= nil, display = live and { title = record.title, activity = live.activity == "working" and "working" or "idle" } or nil }
 end
 
 function M.excerpt(result)

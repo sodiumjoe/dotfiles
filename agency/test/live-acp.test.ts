@@ -192,6 +192,21 @@ test("the editor reads the first prompt over its connection", async t => {
   await f.verifyZeroSurvivors()
 })
 
+test("the editor names its agent over its connection", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  const created = await c.request("session/new", { cwd: f.workspace, mcpServers: [] })
+  const agentId = String(created.sessionId).slice(7)
+  const named = await c.request("agency/name", { agentId, name: "hubble" })
+  assert.equal(named.state, "named")
+  assert.equal((named.agent as JsonObject).agentId, agentId)
+  assert.equal((named.agent as JsonObject).name, "hubble")
+  const roster = await c.request("agency/roster", {})
+  assert.equal((roster.agents as JsonObject[]).find(row => row.agentId === agentId)?.name, "hubble")
+  await assert.rejects(c.request("agency/name", { agentId, name: "Bad" }), (error: { data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "INVALID")
+  await f.verifyZeroSurvivors()
+})
+
 test("the editor reads an excerpt over its connection", async t => {
   const f = await liveHandlerFixture(t), c = await f.connect()
   await c.request("initialize", initialize)

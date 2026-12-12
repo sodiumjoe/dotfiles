@@ -538,6 +538,7 @@ return {
         "AgencyStop",
         "AgencyInspect",
         "AgencyReload",
+        "AgencyName",
     },
     config = function()
         local utils = require("sodium.utils")

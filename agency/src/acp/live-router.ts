@@ -14,6 +14,8 @@ import { parsePermissionRef, type PermissionRef } from "../agent/permission-type
 import type { OfferStore } from "../delegation/offer-store.js"
 import type { ParentLink } from "../delegation/outbox.js"
 import { RequestError, requestFailure } from "../live/errors.js"
+import type { Naming } from "../names/naming.js"
+import { parseName } from "../names/store.js"
 import { AcpError, parseAcpFrame, parseAgencyMeta, parseLogicalSessionId, type RpcId } from "./protocol.js"
 
 type Binding = { attachment: string; target: AgentTuple; invalid: boolean; turnId: string | null; configuration: SessionConfiguration; observation?: LiveObservation; offered?: boolean }
@@ -28,7 +30,7 @@ export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObjec
   return { jsonrpc: "2.0", id: requestId, error: { code: -32000, message: failure.message, data: { agency: failure } } }
 }
 
-export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
+export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
   const { core } = input, bindings = new Map<string, Binding>(), pending = new Map<RpcId, symbol>(), loads = new Map<string, symbol>()
   let initialized = false, closed = false, prompts = false
   const send = (frame: JsonObject): void => { if (!closed) input.send(frame) }
@@ -150,6 +152,11 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
     }
     if (method === "agency/transcript") return json(await core.transcript(checked(() => id(params.agentId))))
     if (method === "agency/first-prompt") return json(await core.firstPrompt(checked(() => id(params.agentId))))
+    if (method === "agency/name") {
+      const agentId = checked(() => id(params.agentId)), name = params.name === null ? null : parseName(params.name)
+      if (!input.naming) throw new RequestError("UNAVAILABLE", "names are unavailable")
+      return json({ state: "named", agent: await input.naming.name({ target: agentId, name }) })
+    }
     if (method === "agency/approvals") return json(await remote().approvals())
     if (method === "agency/decide") {
       const ref = checked(() => parsePermissionRef(params.ref))
