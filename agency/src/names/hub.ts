@@ -74,6 +74,8 @@ function effective(cache: Cache | undefined): Map<string, string> {
   return result
 }
 
+const unchanged = (stored: Cache | undefined, next: Cache): boolean => stored !== undefined && stored.label === next.label && stored.supported === next.supported &&
+  stored.handlerGeneration === next.handlerGeneration && JSON.stringify(stored.agents) === JSON.stringify(next.agents) && JSON.stringify(stored.reserved) === JSON.stringify(next.reserved)
 const compare = (a: string, b: string): number => a < b ? -1 : a > b ? 1 : 0
 const describe = (holder: Holder): string => "agent " + holder.agentId.slice(0, 8) + " on " + holder.host
 
@@ -137,11 +139,15 @@ export function createNameHub(input: { root: string; hostId: string; local: Name
     record: (hostId, answer, requestedAt) => queued(async () => {
       if (checkedHost(hostId) === input.hostId) return
       const base = { version: 1 as const, hostId, label: label(hostId), readAt: new Date(requestedAt).toISOString() }
-      if (answer === "unsupported") return save({ ...base, supported: false, handlerGeneration: null, agents: [], reserved: [] })
-      const agents = answer.agents.map(agent => ({ agentId: agent.agentId, name: agent.name, live: agent.live }))
-      const shown = new Map(agents.map(agent => [agent.agentId, agent.name]))
-      const reserved = cacheOf(hostId).reserved.filter(entry => (shown.get(entry.agentId) ?? null) !== entry.name && requestedAt - Date.parse(entry.at) < RESERVATION_MS)
-      await save({ ...base, supported: true, handlerGeneration: answer.handlerGeneration, agents, reserved })
+      let next: Cache
+      if (answer === "unsupported") next = { ...base, supported: false, handlerGeneration: null, agents: [], reserved: [] }
+      else {
+        const agents = answer.agents.map(agent => ({ agentId: agent.agentId, name: agent.name, live: agent.live }))
+        const shown = new Map(agents.map(agent => [agent.agentId, agent.name]))
+        const reserved = cacheOf(hostId).reserved.filter(entry => (shown.get(entry.agentId) ?? null) !== entry.name && requestedAt - Date.parse(entry.at) < RESERVATION_MS)
+        next = { ...base, supported: true, handlerGeneration: answer.handlerGeneration, agents, reserved }
+      }
+      if (!unchanged(caches.get(hostId), next)) await save(next)
     }),
     claim: (hostId, agentId, name) => queued(async () => {
       if (!UUID.test(agentId)) throw new RequestError("INVALID", "invalid agent ID")

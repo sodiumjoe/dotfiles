@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { mkdtemp, rm, stat } from "node:fs/promises"
+import { mkdtemp, rm, stat, utimes } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
@@ -154,4 +154,22 @@ test("an agent in an online host's live rows but not yet in its index resolves t
   listed.hosts = [remote(beta, "beta", [row(b1), row(b2)], "offline"), remote(gamma, "gamma", [row(g1)], "offline")]
   await assert.rejects(hub.resolve(b2), unknown(b2))
   await assert.rejects(hub.resolve(g1), unknown(g1))
+})
+
+test("an index read that changes nothing but its time leaves the cache file alone", async t => {
+  const { hub, clock, root } = await setup(t)
+  const path = join(root, "names", "hosts", beta + ".json"), old = new Date(1_700_000_000_000)
+  const mtime = async () => (await stat(path)).mtimeMs
+  await hub.record(beta, answer([b1, "hubble"]), clock.now)
+  await utimes(path, old, old)
+  clock.now += 60000
+  await hub.record(beta, answer([b1, "hubble"]), clock.now)
+  assert.equal(await mtime(), old.getTime())
+  await hub.record(beta, answer([b1, "hubble"], [b2, null]), clock.now)
+  assert.notEqual(await mtime(), old.getTime())
+  await hub.record(gamma, "unsupported", clock.now)
+  const gammaPath = join(root, "names", "hosts", gamma + ".json")
+  await utimes(gammaPath, old, old)
+  await hub.record(gamma, "unsupported", clock.now + 60000)
+  assert.equal((await stat(gammaPath)).mtimeMs, old.getTime())
 })
