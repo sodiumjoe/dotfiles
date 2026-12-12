@@ -92,7 +92,7 @@ Native code selections, file references, and diagnostics own context capture. St
 
 Both pickers open at once and show "(loading…)" in the title until their data arrives. `<leader>af` lists running agents on this machine and on enrolled devboxes. `<leader>ar` lists the stopped local agents in the index. When there are none, the restore picker shows an empty list. Each row shows the host, the title, the backend and model, the time since the last activity, and the status, with the most recently active agent first. A live agent's title and last activity come from the Handler's memory, updated when a turn is submitted and when it finishes; a stopped agent's come from its provider session file, where the title is the first real prompt and the time is the file's last modification. Attaching an editor does not change them, so reloading or restarting the editor does not reorder agents. Selecting a stopped agent restores it.
 
-The preview ends with the last few turns of the conversation, at most 8 turns of about 600 characters each, and the editor requests 4. `agy excerpt AGENT_UUID` returns them for a local agent; a remote row's preview comes from the laptop Handler over its bridge. A running agent's turns come from the Handler's retained conversation, and a stopped agent's turns come from the provider's history file on the Handler's machine, reading its last 1 MiB, and further back up to 16 MiB when that tail contains no prompt. Codex files are under `CODEX_HOME/sessions` (default `~/.codex/sessions`). Claude files are under `CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). Injected instruction blocks such as `<system-reminder>` and `<environment_info>` are dropped from the turns. A devbox serves excerpts and activity times only after it is redeployed with this build. Until then, its rows have no age and the preview says "Excerpt unavailable: update this devbox".
+The preview ends with the last few turns of the conversation, at most 8 turns of about 600 characters each, and the editor requests 4. `agy excerpt AGENT` returns them for a local agent; a remote row's preview comes from the laptop Handler over its bridge. A running agent's turns come from the Handler's retained conversation, and a stopped agent's turns come from the provider's history file on the Handler's machine, reading its last 1 MiB, and further back up to 16 MiB when that tail contains no prompt. Codex files are under `CODEX_HOME/sessions` (default `~/.codex/sessions`). Claude files are under `CLAUDE_CONFIG_DIR/projects` (default `~/.claude/projects`). Injected instruction blocks such as `<system-reminder>` and `<environment_info>` are dropped from the turns. A devbox serves excerpts and activity times only after it is redeployed with this build. Until then, its rows have no age and the preview says "Excerpt unavailable: update this devbox".
 
 Every attached editor may submit ordinary ACP prompts during ongoing work. The Handler forwards each distinct submission once, without automatic cancellation, steering conversion, or a scheduling queue. The provider determines how additional input affects its work and can return a request error without terminating the session. Responses remain associated with their requests; the session stays working until all outstanding prompt requests settle. The legacy bounded text API remains exclusive because the shared output stream does not identify which request produced each chunk. The submitting editor displays its local input once, while other attachments and replay receive the same input. Retained transcript events are never prepended to another prompt. A lost response is not proof of rejection and never causes automatic redispatch.
 
@@ -167,23 +167,25 @@ Native IDs and logical IDs are separate namespaces; ACP uses `agency:<agent-uuid
 
 ## Requests
 
-`agy start`, `restore`, `stop`, `set`, `prompt` and `cancel` ask the Handler for a state and reply when that state is reached or has failed. Nothing about a request is stored; if a reply is lost, `agy agents` shows the current state. Agent IDs are the only target.
+`agy start`, `restore`, `stop`, `set`, `prompt` and `cancel` ask the Handler for a state and reply when that state is reached or has failed. Nothing about a request is stored; if a reply is lost, `agy agents` shows the current state. A target is an agent ID or a name (see Names), except where Names says otherwise.
 
 ```text
 agy start [--backend ID] [--agent UUID] [--cwd PATH] [--model ID] [--mode ID] [--json]
-agy restore AGENT_UUID [--json]
-agy stop AGENT_UUID [--json]
-agy set AGENT_UUID SETTING VALUE [--json]
-agy prompt AGENT_UUID [--submission-id UUID] [--json] < prompt.txt
-agy cancel AGENT_UUID [--json]
+agy restore AGENT [--json]
+agy stop AGENT [--json]
+agy set AGENT SETTING VALUE [--json]
+agy prompt AGENT [--submission-id UUID] [--json] < prompt.txt
+agy cancel AGENT [--json]
 agy agents [--json]
-agy excerpt AGENT_UUID [--turns N] [--json]
-agy transcript AGENT_UUID [--json]
+agy excerpt AGENT [--turns N] [--json]
+agy transcript AGENT [--json]
 agy models [--json]
 agy permissions [--json]
 agy permissions decide --input-json JSON [--json]
-agy forget AGENT_UUID [--json]
-agy log [--agent UUID] [--since ISO_TIME] [--limit N] [--json]
+agy forget AGENT [--json]
+agy name AGENT NAME [--json]
+agy name AGENT --clear [--json]
+agy log [--agent AGENT] [--since ISO_TIME] [--limit N] [--json]
 ```
 
 `start` makes a new agent with the given ID, or with a new ID when `--agent` is omitted, and replies when it is ready. Repeating it with the same ID returns the existing agent; a different backend or directory fails with `INVALID`. Concurrent starts of one ID share one launch. An agent is kept in the index once its first prompt is accepted, so an agent that was never prompted is gone after a Handler restart. `restore` makes a stopped agent live with the caller's environment. `prompt` reads the prompt from stdin and restores a stopped agent first. `set` changes `model`, `mode` or a provider option through the live provider, and the reply shows what the provider reports. `forget` deletes a stopped agent's index entry. `agents`, `excerpt`, `transcript`, `stop`, `forget` and `log` work without a running Handler; `start`, `restore`, `prompt` and `models` start it. `transcript` returns the conversation from the provider's session file, keeping each turn's line breaks and indentation (excerpts collapse them), keeping the newest turns that fit in 6 MiB and cutting each turn at 65,536 characters; `truncated` is true when older turns were left out.
@@ -199,6 +201,20 @@ Every reply uses the `agency-request/1` envelope. A failure carries `{ code, mes
 | `FAILED` | The provider refused or failed, with its message | 70 |
 
 Every failure is also appended to the event log, which `agy log` reads. Remote hosts are reached through the laptop Handler (see Host controls).
+
+## Names
+
+A name is a lowercase letter followed by up to 31 lowercase letters, digits, hyphens or underscores. A name is never a UUID. Names are kept per host, are unique across every host the laptop knows, and can be changed at once: `agy name AGENT NAME` gives an agent a name, replacing its old one, and `agy name AGENT --clear` removes it. The old name is free as soon as the command returns. A name already held by another agent fails with `the name NAME is taken by agent ID8 on HOST`. Inside an Agency agent (`AGENCY_AGENT_ID` is set), `agy name` may name only that agent.
+
+Every agent command that takes `AGENT` accepts an ID or a name: `restore`, `stop`, `set`, `prompt`, `cancel`, `excerpt`, `transcript`, `forget` and `log --agent`. These commands act on agents of this host, so a name that belongs to an agent on another host fails with `agent NAME is on HOST, not on this host`. A name nobody holds fails with `no agent is named NAME`. `agy agents` shows each agent's name.
+
+The laptop decides which names are taken. A devbox names and resolves through the laptop, except for names the laptop has already confirmed, which it resolves from its own copy. When the devbox cannot reach the laptop it refuses with `this devbox is not connected to the laptop`, and with `the laptop runs an older build` when the laptop predates names. A host on an older build holds no names. A Handler that was started before this build refuses the new requests with `the running Agency Handler predates agent names; run agy restart`.
+
+Without a running Handler, `agents`, `stop`, `excerpt`, `transcript` and `forget` read the names file. `agy forget` removes the agent's name together with its index entry, and also accepts an agent that has a name but no index entry.
+
+`start --agent`, `--submission-id` and `delegate ask|stop CHILD_UUID` take IDs only. A child is addressed through its parent's delegation records, and messaging to children is not supported yet, so a name would add a second way to reach a child without a use for it.
+
+Names are stored in `names/local.json` (this host's names) and `names/confirmed.json` (the names the laptop last confirmed, with this host's label) under the persistent state root. Both are replaced atomically. A file that is cut short or edited by hand reads as empty, and the next write replaces it.
 
 ## CLI and protocol boundaries
 

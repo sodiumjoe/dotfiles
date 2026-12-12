@@ -9,20 +9,24 @@ import { absolutePath, id, keys, object, providerId } from "../config/validate.j
 import { PROTOCOL } from "../control/protocol.js"
 import type { HandlerEnvironment } from "../handler/environment.js"
 import { readEventLog } from "../handler/event-log.js"
-import { PRE_LIVE_HANDLER, RequestError, requestFailure, type RequestCode } from "../live/errors.js"
+import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER, RequestError, requestFailure, type RequestCode } from "../live/errors.js"
 import { REQUEST_PROTOCOL, type LiveOperation, type LiveResult } from "../live/protocol.js"
-import { createRoster } from "../live/roster.js"
+import { createRoster, withNames } from "../live/roster.js"
 import { createLiveTable } from "../live/state.js"
+import { resolveStored } from "../names/naming.js"
+import { BAD_TARGET, createNameStore, isName, parseName } from "../names/store.js"
 import type { ControlDependencies } from "./control.js"
 import { readInputJson, readStdin } from "./input-json.js"
 
-export const REQUEST_COMMANDS = ["start", "restore", "stop", "set", "prompt", "cancel", "agents", "excerpt", "transcript", "models", "permissions", "forget", "log", "delegate"]
+export const REQUEST_COMMANDS = ["start", "restore", "stop", "set", "prompt", "cancel", "agents", "excerpt", "transcript", "models", "permissions", "forget", "name", "log", "delegate"]
 export const REQUEST_HELP = [
+  "AGENT is an agent ID or a name",
   "start [--backend ID] [--agent UUID] [--cwd PATH] [--model ID] [--mode ID] (start an agent and wait until it is ready)",
-  "restore AGENT_UUID (make a stopped agent live)", "stop AGENT_UUID", "set AGENT_UUID SETTING VALUE (model, mode or a provider option)",
-  "prompt AGENT_UUID [--submission-id UUID] (prompt text on stdin; restores a stopped agent first)", "cancel AGENT_UUID",
-  "agents (indexed and live agents)", "excerpt AGENT_UUID [--turns 1-8]", "transcript AGENT_UUID", "models", "permissions", "permissions decide --input-json JSON (ref, optionId)",
-  "forget AGENT_UUID (delete a stopped agent from the index)", "log [--agent UUID] [--since ISO_TIME] [--limit N]",
+  "restore AGENT (make a stopped agent live)", "stop AGENT", "set AGENT SETTING VALUE (model, mode or a provider option)",
+  "prompt AGENT [--submission-id UUID] (prompt text on stdin; restores a stopped agent first)", "cancel AGENT",
+  "agents (indexed and live agents)", "excerpt AGENT [--turns 1-8]", "transcript AGENT", "models", "permissions", "permissions decide --input-json JSON (ref, optionId)",
+  "forget AGENT (delete a stopped agent from the index)", "name AGENT NAME | name AGENT --clear (give an agent a unique name; inside an Agency agent it may name only itself)",
+  "log [--agent AGENT] [--since ISO_TIME] [--limit N]",
   "delegate start --input-json - (task, ref, backendId?, model?, mode?) | ask CHILD_UUID --input-json - (text) | stop CHILD_UUID | list (start and manage child agents; runs inside an Agency agent)",
 ]
 const exits: Record<RequestCode, number> = { INVALID: 64, NOT_FOUND: 66, UNAVAILABLE: 69, FAILED: 70, BUSY: 75 }
@@ -40,6 +44,7 @@ function parse(argv: readonly string[], allowed: string[], count: number, usage:
   if (positional.length !== count) throw new RequestError("INVALID", "use agy " + usage)
   return { positional, flags }
 }
+const isUuid = (value: string | undefined): boolean => { try { id(value); return true } catch { return false } }
 const agent = (value: string | undefined): string => { try { return id(value) } catch { throw new RequestError("INVALID", "agent IDs are canonical UUIDs") } }
 
 export async function runRequests(argv: readonly string[], deps: ControlDependencies): Promise<number> {
@@ -78,8 +83,20 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       if (error instanceof RequestError && error.code === "UNAVAILABLE" && error.message.startsWith("the Handler did not answer") && await answersControl()) throw new RequestError("UNAVAILABLE", PRE_LIVE_HANDLER)
       throw error
     }
-    if (!reply.ok) throw new RequestError(reply.error.code, reply.error.message)
+    if (!reply.ok) {
+      if (reply.error.code === "INVALID" && (reply.error.message === "unknown operation resolve" || reply.error.message === "unknown operation name")) throw new RequestError("UNAVAILABLE", PRE_NAMES_HANDLER)
+      throw new RequestError(reply.error.code, reply.error.message)
+    }
     return reply.result
+  }
+  const target = async (value: string | undefined, running: boolean): Promise<string> => {
+    if (isUuid(value)) return value!
+    if (!isName(value)) throw new RequestError("INVALID", BAD_TARGET)
+    if (running) {
+      const result = await call({ op: "resolve", target: value }) as { agent: { agentId: string } }
+      return result.agent.agentId
+    }
+    return (await resolveStored(env.paths.persistentRoot, env.paths.hostKey, value)).agentId
   }
   const local = () => ({ index: createAgentIndex(env.paths.persistentRoot), roster: createRoster({ index: createAgentIndex(env.paths.persistentRoot), homes: deps.homes?.() ?? defaultHomes() }), table: createLiveTable() })
   const stopped = (message: string): never => { throw new RequestError("UNAVAILABLE", message + ": the Agency Handler is not running") }
@@ -91,37 +108,41 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       await live(true)
       return call({ op: "start", agentId: flags.has("--agent") ? agent(flags.get("--agent")) : randomUUID(), cwd, environment, ...(backendId ? { backendId } : {}), ...(flags.has("--model") ? { model: flags.get("--model")! } : {}), ...(flags.has("--mode") ? { mode: flags.get("--mode")! } : {}) })
     }
-    case "restore": { const agentId = agent(parse(argv, [], 1, "restore AGENT_UUID").positional[0]); await live(true); return call({ op: "restore", agentId, environment }) }
+    case "restore": { const name = parse(argv, [], 1, "restore AGENT").positional[0]; await live(true); return call({ op: "restore", agentId: await target(name, true), environment }) }
     case "prompt": {
-      const { positional, flags } = parse(argv, ["--submission-id"], 1, "prompt AGENT_UUID [--submission-id UUID] < text")
-      const agentId = agent(positional[0]), bytes = await readStdin(deps, 262144)
+      const { positional, flags } = parse(argv, ["--submission-id"], 1, "prompt AGENT [--submission-id UUID] < text")
+      const bytes = await readStdin(deps, 262144)
       let text: string
       try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes) } catch { throw new RequestError("INVALID", "prompt text must be UTF-8") }
       if (!text.trim()) throw new RequestError("INVALID", "prompt text on stdin is empty")
       await live(true)
+      const agentId = await target(positional[0], true)
       return call({ op: "prompt", agentId, text, environment, ...(flags.has("--submission-id") ? { submissionId: agent(flags.get("--submission-id")) } : {}) })
     }
     case "stop": case "cancel": case "forget": case "transcript": {
-      const op = argv[0], agentId = agent(parse(argv, [], 1, op + " AGENT_UUID").positional[0])
-      if (await live(false)) return call({ op, agentId })
-      const { index, roster, table } = local()
+      const op = argv[0], given = parse(argv, [], 1, op + " AGENT").positional[0], running = await live(false), agentId = await target(given, running)
+      if (running) return call({ op, agentId })
+      const { index, roster, table } = local(), names = createNameStore(env.paths.persistentRoot)
       if (op === "cancel") return stopped("agent " + agentId + " is not live")
       if (op === "transcript") return await roster.transcript(agentId) ?? Promise.reject(new RequestError("NOT_FOUND", "agent " + agentId + " is not known on this host"))
-      const row = await roster.row(table, agentId)
-      if (!row) throw new RequestError("NOT_FOUND", "agent " + agentId + " is not known on this host")
-      if (op === "stop") return { state: "agent", agent: row }
+      const row = await roster.row(table, agentId), stored = await names.list()
+      if (!row && !(op === "forget" && stored.has(agentId))) throw new RequestError("NOT_FOUND", "agent " + agentId + " is not known on this host")
+      if (op === "stop") return { state: "agent", agent: withNames([row!], stored)[0]! }
       await index.remove(agentId)
+      await names.set(agentId, null)
       return { state: "forgotten", agentId }
     }
     case "set": {
-      const { positional } = parse(argv, [], 3, "set AGENT_UUID SETTING VALUE"), agentId = agent(positional[0]), value = positional[2] === "true" ? true : positional[2] === "false" ? false : positional[2]!
-      if (!await live(false)) stopped("agent " + agentId + " is not live")
+      const { positional } = parse(argv, [], 3, "set AGENT SETTING VALUE"), value = positional[2] === "true" ? true : positional[2] === "false" ? false : positional[2]!
+      const running = await live(false), agentId = await target(positional[0], running)
+      if (!running) stopped("agent " + agentId + " is not live")
       return call({ op: "set", agentId, setting: positional[1]!, value })
     }
     case "excerpt": {
-      const { positional, flags } = parse(argv, ["--turns"], 1, "excerpt AGENT_UUID [--turns 1-8]"), agentId = agent(positional[0]), turns = Number(flags.get("--turns") ?? 4)
+      const { positional, flags } = parse(argv, ["--turns"], 1, "excerpt AGENT [--turns 1-8]"), turns = Number(flags.get("--turns") ?? 4)
       if (!Number.isInteger(turns) || turns < 1 || turns > 8) throw new RequestError("INVALID", "--turns must be an integer from 1 to 8")
-      if (await live(false)) return call({ op: "excerpt", agentId, turns })
+      const running = await live(false), agentId = await target(positional[0], running)
+      if (running) return call({ op: "excerpt", agentId, turns })
       const { roster, table } = local()
       return await roster.excerpt(table, agentId, turns) ?? Promise.reject(new RequestError("NOT_FOUND", "agent " + agentId + " is not known on this host"))
     }
@@ -129,7 +150,17 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       parse(argv, [], 0, "agents")
       if (await live(false)) return call({ op: "agents" })
       const { roster, table } = local()
-      return { state: "agents", handlerGeneration: null, agents: await roster.rows(table) }
+      return { state: "agents", handlerGeneration: null, agents: withNames(await roster.rows(table), await createNameStore(env.paths.persistentRoot).list()) }
+    }
+    case "name": {
+      const args = argv.slice(1).filter(value => value !== "--json")
+      if (args.length !== 2) throw new RequestError("INVALID", "use agy name AGENT NAME or agy name AGENT --clear")
+      const value = args[1] === "--clear" ? null : parseName(args[1])
+      if (!isUuid(args[0]) && !isName(args[0])) throw new RequestError("INVALID", BAD_TARGET)
+      const caller = process.env.AGENCY_AGENT_ID
+      if (caller !== undefined && caller !== "" && !isUuid(caller)) throw new RequestError("INVALID", "AGENCY_AGENT_ID is not an agent ID")
+      await live(true)
+      return call({ op: "name", target: args[0]!, name: value, ...(caller ? { callerAgentId: caller } : {}) })
     }
     case "models": { parse(argv, [], 0, "models"); await live(true); return call({ op: "models" }) }
     case "permissions": {
@@ -171,10 +202,10 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       return call(operation)
     }
     case "log": {
-      const { flags } = parse(argv, ["--agent", "--since", "--limit"], 0, "log [--agent UUID] [--since ISO_TIME] [--limit N]"), limit = Number(flags.get("--limit") ?? 200)
+      const { flags } = parse(argv, ["--agent", "--since", "--limit"], 0, "log [--agent AGENT] [--since ISO_TIME] [--limit N]"), limit = Number(flags.get("--limit") ?? 200)
       if (!Number.isInteger(limit) || limit < 1 || limit > 10000) throw new RequestError("INVALID", "--limit must be an integer from 1 to 10000")
       if (flags.has("--since") && !Number.isFinite(Date.parse(flags.get("--since")!))) throw new RequestError("INVALID", "--since must be an ISO time")
-      return { state: "log", events: await readEventLog(env.paths.persistentRoot, { ...(flags.has("--agent") ? { agentId: agent(flags.get("--agent")) } : {}), ...(flags.has("--since") ? { since: new Date(flags.get("--since")!).toISOString() } : {}), limit }) }
+      return { state: "log", events: await readEventLog(env.paths.persistentRoot, { ...(flags.has("--agent") ? { agentId: await target(flags.get("--agent"), await live(false)) } : {}), ...(flags.has("--since") ? { since: new Date(flags.get("--since")!).toISOString() } : {}), limit }) }
     }
   }
   throw new RequestError("INVALID", "unknown command " + String(argv[0]).slice(0, 64))
