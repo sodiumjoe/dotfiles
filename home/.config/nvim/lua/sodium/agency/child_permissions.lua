@@ -21,7 +21,10 @@ local function outcome(err, envelope, name)
         if result == "applied" then
             return "completed", name
         end
-        return "failed", result == "elsewhere" and WITHDRAWN or UNKNOWN
+        if result == "elsewhere" then
+            return "failed", WITHDRAWN
+        end
+        return "failed", UNKNOWN, true
     end
     if err.code == "INVALID" then
         return "failed", WITHDRAWN
@@ -30,9 +33,9 @@ local function outcome(err, envelope, name)
         return "failed", "not your child"
     end
     if err.code == "UNAVAILABLE" and type(err.message) == "string" and err.message:find("not connected to the laptop", 1, true) then
-        return "failed", "not connected to the laptop"
+        return "failed", "not connected to the laptop", true
     end
-    return "failed", UNKNOWN
+    return "failed", UNKNOWN, true
 end
 
 local function option_name(offer, option_id)
@@ -49,7 +52,8 @@ local function decide(manager, id, key, offer)
         if option_id == nil or manager._destroyed then
             return
         end
-        manager._agency_child_answered[key] = true
+        local marks = manager._agency_child_answered
+        marks[key] = true
         local writer = manager.message_writer
         local answered = writer.tool_call_blocks[id]
         require("sodium.agency.roster").request("agency/child_decide", { sessionId = manager.session_id, ref = offer.ref, optionId = option_id },
@@ -58,7 +62,10 @@ local function decide(manager, id, key, offer)
                     or not vim.api.nvim_buf_is_valid(writer.bufnr) then
                     return
                 end
-                local status, line = outcome(err, envelope, option_name(offer, option_id))
+                local status, line, retry = outcome(err, envelope, option_name(offer, option_id))
+                if retry then
+                    marks[key] = nil
+                end
                 writer:update_tool_call_block({ tool_call_id = id, status = status, body = { line } })
             end, { timeout_ms = 15000 })
     end

@@ -242,6 +242,20 @@ describe("Agency child permission prompts", function()
         end
     end)
 
+    it("makes a prompt whose decision had an unknown outcome answerable again on the next set", function()
+        push({ offer(1) })
+        press("1")
+        f.client:_handle_message({ id = decisions()[1].id, result = { state = "decided", outcome = "unknown", optionId = "allow" } })
+        f.flush()
+        assert.is_true(has(1, UNKNOWN))
+        assert.is_nil(f.manager.permission_manager.pending[id(1)])
+        push({ offer(1) })
+        assert.are.equal("pending", block(1).status)
+        assert.is_not_nil(f.manager.permission_manager.pending[id(1)])
+        press("1")
+        assert.are.equal(2, #decisions())
+    end)
+
     it("renders a line for prompts beyond the pushed set", function()
         push({ offer(1) }, { more = { { childId = CHILD, box = BOX, count = 3 } } })
         local more = writer.tool_call_blocks["agency-child-more:" .. CHILD]
