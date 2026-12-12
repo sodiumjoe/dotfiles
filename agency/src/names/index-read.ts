@@ -48,7 +48,7 @@ export function parseIndexAnswer(value: JsonObject): IndexAnswer {
 
 type Log = (event: { type: string } & Record<string, unknown>) => void
 export type NameSync = { changed(hostId: string): void; tick(): void; settled(): Promise<void> }
-export type LaptopNames = { changed(hostId: string): void; tick(): void; forgotten(): Promise<void>; remotes(): RemoteHost[]; settled(): Promise<void> }
+export type LaptopNames = { changed(hostId: string): void; tick(): void; forgotten(): Promise<void>; remotes(): RemoteHost[]; childName(boxId: string, childId: string, parentHostId: string): string | null; settled(): Promise<void> }
 
 const failure = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 512)
 
@@ -103,6 +103,7 @@ export function createLaptopNames(input: { hub: NameHub; remotes(): RemoteHost[]
     tick: sync.tick,
     async forgotten() { await input.hub.retain(new Set(await enrolled())) },
     remotes: () => input.hub.decorate(input.remotes()),
+    childName: (boxId, childId, parentHostId) => input.hub.childName(boxId, childId, parentHostId),
     settled: sync.settled,
   }
 }

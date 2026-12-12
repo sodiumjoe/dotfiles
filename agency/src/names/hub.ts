@@ -17,6 +17,7 @@ export type NameHub = {
   confirmed(hostId: string): Promise<ConfirmedNames>
   names(hostId: string): ReadonlyMap<string, string>
   supports(hostId: string): boolean
+  childName(boxId: string, childId: string, parentHostId: string): string | null
   decorate(hosts: RemoteHost[]): RemoteHost[]
   retain(hostIds: ReadonlySet<string>): Promise<void>
 }
@@ -186,6 +187,7 @@ export function createNameHub(input: { root: string; hostId: string; local: Name
     },
     names: namesOf,
     supports: hostId => hostId === input.hostId || caches.get(hostId)?.supported === true,
+    childName: (boxId, childId, parentHostId) => parentHostId === input.hostId || caches.get(parentHostId)?.supported === true ? namesOf(boxId).get(childId) ?? null : null,
     decorate: hosts => hosts.map(host => {
       const known = namesOf(host.hostId)
       return { ...host, agents: host.agents.map(row => ({ ...row, name: known.get(row.agentId) ?? null })) }

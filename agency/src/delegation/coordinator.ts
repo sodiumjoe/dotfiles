@@ -92,7 +92,7 @@ export function parentActivity(parent: { hostId: string; agentId: string }, loca
   return rows?.find(value => value.agentId === parent.agentId)?.live?.activity ?? null
 }
 
-export function createCoordinator(input: { hostId: string; generation: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentRow?(parent: ParentLink): RosterRow | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+export function createCoordinator(input: { hostId: string; generation: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentRow?(parent: ParentLink): RosterRow | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
   const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS, readyMs = input.readyMs ?? READY_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
   const marked = new Map<string, Set<string>>(), queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
@@ -129,7 +129,8 @@ export function createCoordinator(input: { hostId: string; generation: string; h
         if (!same(view.parent, parent)) continue
         for (const offer of known.children.get(view.childId) ?? []) {
           if (offer.ref?.hostId !== boxId || offer.ref.target?.agentId !== view.childId) continue
-          try { items.push({ key: permissionKey(offer.ref), boxId, offer: parseParentOffer({ ...offer, childId: view.childId, box: name }) }) } catch {}
+          const childName = input.childName?.(boxId, view.childId, parent.hostId) ?? null
+          try { items.push({ key: permissionKey(offer.ref), boxId, offer: parseParentOffer({ ...offer, childId: view.childId, box: name, ...(childName === null ? {} : { childName }) }) }) } catch {}
         }
       }
     }

@@ -75,6 +75,12 @@ describe("Agency child permission prompts", function()
         return vim.tbl_contains(block(n).body or {}, line) and find(line) ~= nil
     end
 
+    it("labels a named child's prompt with its name and short ID", function()
+        push({ offer(1, { childName = "scout" }) })
+        assert.is_not_nil(find("child scout (1a2b3c4d) · climate-agency-0a1f · Run tests 1"))
+        assert.is_nil(find("child 1a2b3c4d · climate-agency-0a1f"))
+    end)
+
     it("renders an offer as a pending block whose digit key sends the decision", function()
         push({ offer(1) })
         local header = find("child 1a2b3c4d · climate-agency-0a1f · Run tests 1")

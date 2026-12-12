@@ -82,6 +82,18 @@ test("an older host is recorded as unsupported, holds no names, and a claim from
   assert.equal(hub.names(beta).get(b1), "x")
 })
 
+test("a child's name is given only to a parent host that reads names", async t => {
+  const { hub, clock } = await setup(t)
+  const delta = "d".repeat(64), k1 = "e1000000-0000-4000-8000-000000000001"
+  await hub.record(beta, answer([k1, "scout"]), clock.now)
+  await hub.record(gamma, answer(), clock.now)
+  await hub.record(delta, "unsupported", clock.now)
+  assert.equal(hub.childName(beta, k1, gamma), "scout")
+  assert.equal(hub.childName(beta, k1, own), "scout")
+  assert.equal(hub.childName(beta, k1, delta), null)
+  assert.equal(hub.childName(beta, b1, gamma), null)
+})
+
 test("a UUID of a live agent on an older host reports the older build", async t => {
   const { hub, clock, listed } = await setup(t)
   const older = rejects("UNAVAILABLE", "host gamma runs an older build; update this devbox")

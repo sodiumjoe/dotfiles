@@ -73,6 +73,13 @@ test("parseParentOffer round-trips a reduced offer and rejects an extra key", ()
 })
 
 
+test("a parent offer may carry a valid child name", () => {
+  const value = { ...reduceOffer(offer({ kind: "execute", rawInput: { command: "ls" } })), childId: randomUUID(), box: "box-a" }
+  assert.equal(parseParentOffer({ ...value, childName: "scout" }).childName, "scout")
+  assert.equal("childName" in parseParentOffer(value), false)
+  for (const childName of ["Bad", 5]) assert.throws(() => parseParentOffer({ ...value, childName }), (error: unknown) => error instanceof RequestError && error.code === "INVALID")
+})
+
 test("reduceOffer output always round-trips through parseParentOffer", () => {
   const options = Array.from({ length: 129 }, (_, index) => ({ optionId: "o" + index, name: "n\ud800" + index, kind: "allow_once", _meta: { big: "x".repeat(100000) } }))
   const odd = offer({ kind: "exec\ncute", rawInput: { command: "run\ud800" } }, { title: "title\udc00", options: [{ optionId: "bad\nid", name: "x", kind: "allow_once" }, { optionId: "x".repeat(300), name: "x", kind: "allow_once" }, ...options] as never, toolCallId: "c".repeat(400), originCwd: "/" + "d".repeat(6000) })

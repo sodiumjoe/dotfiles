@@ -27,6 +27,16 @@ async function hubOn(t: { after(fn: () => Promise<void>): void }, hosts: () => R
   return hub
 }
 
+test("the laptop's name wiring gives a child's name for a parent host that reads names", async t => {
+  const hosts = [host(beta, "beta", "online", [row(b1)])]
+  const hub = await hubOn(t, () => hosts)
+  const names = createLaptopNames({ hub, remotes: () => hosts, inventory: { list: async () => [{ hostId: beta, hostname: "beta.example" }] }, request: async () => index([b1, "scout"]) })
+  names.changed(beta)
+  await names.settled()
+  assert.equal(names.childName(beta, b1, own), "scout")
+  assert.equal(names.childName(beta, b1, delta), null)
+})
+
 test("parseIndexAnswer accepts a well-formed answer and rejects bad names, IDs and flags", () => {
   const generation = randomUUID(), agentId = randomUUID()
   const answer = { state: "index", handlerGeneration: generation, agents: [{ agentId, name: "scout", live: true }, { agentId: randomUUID(), name: null, live: false }] }
