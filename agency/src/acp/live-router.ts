@@ -10,13 +10,16 @@ import { AgentError, ProviderRequestError, parseTuple, type AgentTuple } from ".
 import type { LiveCore, LiveObservation } from "../live/core.js"
 import type { RemoteHost } from "../hosts/remote-rosters.js"
 import type { RemoteRequests } from "../hosts/remote-requests.js"
-import { parsePermissionRef } from "../agent/permission-types.js"
+import { parsePermissionRef, type PermissionRef } from "../agent/permission-types.js"
+import type { OfferStore } from "../delegation/offer-store.js"
+import type { ParentLink } from "../delegation/outbox.js"
 import { RequestError, requestFailure } from "../live/errors.js"
 import { AcpError, parseAcpFrame, parseAgencyMeta, parseLogicalSessionId, type RpcId } from "./protocol.js"
 
-type Binding = { attachment: string; target: AgentTuple; invalid: boolean; turnId: string | null; configuration: SessionConfiguration; observation?: LiveObservation }
+type Binding = { attachment: string; target: AgentTuple; invalid: boolean; turnId: string | null; configuration: SessionConfiguration; observation?: LiveObservation; offered?: boolean }
 const checked = <T>(read: () => T): T => { try { return read() } catch (error) { if (error instanceof AcpError) throw error; throw new AcpError(-32602, "Invalid parameters") } }
 const json = (value: unknown): JsonObject => JSON.parse(JSON.stringify(value)) as JsonObject
+const field = (value: unknown, key: string): unknown => value !== null && typeof value === "object" && !Array.isArray(value) && Object.hasOwn(value, key) ? (value as Record<string, unknown>)[key] : undefined
 
 export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObject {
   if (error instanceof ProviderRequestError) return { jsonrpc: "2.0", id: requestId, error: structuredClone(error.providerError) }
@@ -25,9 +28,9 @@ export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObjec
   return { jsonrpc: "2.0", id: requestId, error: { code: -32000, message: failure.message, data: { agency: failure } } }
 }
 
-export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment }): { receive(frame: JsonObject): Promise<void>; close(): void } {
+export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
   const { core } = input, bindings = new Map<string, Binding>(), pending = new Map<RpcId, symbol>(), loads = new Map<string, symbol>()
-  let initialized = false, closed = false
+  let initialized = false, closed = false, prompts = false
   const send = (frame: JsonObject): void => { if (!closed) input.send(frame) }
   const notify = (method: string, params: JsonObject, meta?: JsonObject): void => send({ jsonrpc: "2.0", method, params, ...(meta ? { _meta: meta } : {}) })
   const state = (sessionId: string, binding: Binding, configuration = false, submission?: { submissionId: string; state: string }): void => notify("agency/session_state", json({ sessionId, binding: binding.target, turnId: binding.turnId, state: binding.invalid ? "unavailable" : binding.turnId ? "running" : "idle", ...(submission ? { submissionId: submission.submissionId, submissionState: submission.state } : {}), ...(configuration ? { configuration: binding.configuration } : {}) }))
@@ -45,6 +48,14 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
     const address = absolutePath(meta.editor)
     if (address.includes("\0")) throw new Error()
     return address
+  })
+  const childPermissions = (sessionId: string, binding: Binding, reason: string | null): void => {
+    const set = input.offers?.get(binding.target.agentId)
+    notify("agency/child_permissions", json({ sessionId, binding: binding.target, offers: set?.offers ?? [], more: set?.more ?? [], reason }))
+  }
+  const unwatch = input.offers?.watch((parentAgentId, reason) => {
+    if (!prompts) return
+    for (const [sessionId, binding] of bindings) if (binding.offered && binding.target.agentId === parentAgentId && current(sessionId, binding)) childPermissions(sessionId, binding, reason)
   })
   const invalidate = (sessionId: string, binding: Binding): void => { if (!binding.invalid) { detach(binding); if (bindings.get(sessionId) === binding) state(sessionId, binding) } }
   const event = (sessionId: string, binding: Binding, value: RetainedEvent, replay: boolean): void => {
@@ -99,8 +110,9 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
         else configuration(value)
       }
       checkBinding(sessionId, binding)
-      await core.attachPermissions(target, { connectionId: input.connectionId, send }, () => current(sessionId, binding))
+      await core.attachPermissions(target, { connectionId: input.connectionId, send, prompts }, () => current(sessionId, binding))
       checkBinding(sessionId, binding)
+      if (prompts && input.offers) { binding.offered = true; childPermissions(sessionId, binding, null) }
       const native = observed.native, result = { ...native.result }
       delete result.configOptions; delete result.models; delete result.modes; delete result.availableCommands
       const config = binding.configuration
@@ -119,6 +131,7 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       checked(() => { if (params.protocolVersion !== 1) throw new Error(); object(params.clientCapabilities ?? {}) })
       const capabilities = await core.acpCapabilities()
       initialized = true
+      prompts = field(field(field(params.clientCapabilities, "_meta"), "agency"), "childPermissions") === true
       return { protocolVersion: 1, agentCapabilities: capabilities, authMethods: [], agentInfo: { name: "agency", version: "1" } }
     }
     if (!initialized) throw new AcpError(-32600, "Initialize required")
@@ -142,6 +155,14 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       const ref = checked(() => parsePermissionRef(params.ref))
       if (typeof params.optionId !== "string" || !params.optionId) throw new AcpError(-32602, "Invalid parameters")
       return json(await remote().decide(ref, params.optionId))
+    }
+    if (method === "agency/child_decide") {
+      const [, binding] = requireBinding(params.sessionId), ref = checked(() => parsePermissionRef(params.ref)), parentAgentId = binding.target.agentId
+      if (typeof params.optionId !== "string" || !params.optionId) throw new AcpError(-32602, "Invalid parameters")
+      if (!input.offers || !input.decideChild || !input.hostId) throw new RequestError("UNAVAILABLE", "child permissions are unavailable")
+      if (!input.offers.children(parentAgentId).has(ref.target.agentId)) throw new RequestError("NOT_FOUND", "not your child")
+      if (!input.offers.has(parentAgentId, ref)) throw new RequestError("INVALID", "answered elsewhere or withdrawn")
+      return json(await input.decideChild({ hostId: input.hostId, agentId: parentAgentId }, ref, params.optionId))
     }
     if (method === "agency/entry") {
       const commandId = checked(() => id(params.commandId)), hostId = checked(() => hash(params.hostId)), target = checked(() => parseTuple(params.target))
@@ -241,6 +262,6 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       }
       finally { if (requestId !== undefined && pending.get(requestId) === token) pending.delete(requestId) }
     },
-    close() { if (closed) return; closed = true; for (const binding of bindings.values()) detach(binding); core.detachEditor(input.connectionId); core.detachPermissions(input.connectionId); bindings.clear(); loads.clear(); pending.clear() },
+    close() { if (closed) return; closed = true; unwatch?.(); for (const binding of bindings.values()) detach(binding); core.detachEditor(input.connectionId); core.detachPermissions(input.connectionId); bindings.clear(); loads.clear(); pending.clear() },
   }
 }

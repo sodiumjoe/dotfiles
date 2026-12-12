@@ -22,7 +22,7 @@ export type LiveOperation =
   | { op: "excerpt"; agentId: string; turns: number }
   | { op: "agents" | "models" | "permissions" }
   | { op: "decide"; ref: PermissionRef; optionId: string }
-  | { op: "delegate"; action: "start" | "ask" | "stop" | "list"; callerAgentId: string; cwd: string; task?: string; ref?: string; backendId?: ProviderId; model?: string; childId?: string; text?: string }
+  | { op: "delegate"; action: "start" | "ask" | "stop" | "list"; callerAgentId: string; cwd: string; task?: string; ref?: string; backendId?: ProviderId; model?: string; mode?: string; childId?: string; text?: string }
 export type LiveRequest = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & LiveOperation
 export type LiveResult = { state: "agent"; agent: RosterRow } | PromptResult | { state: "agents"; handlerGeneration: string; agents: RosterRow[]; handoff?: HandoffStatus }
   | { state: "forgotten"; agentId: string } | ConversationExcerpt | Transcript
@@ -71,8 +71,8 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
       const child = (): string => { try { return id(v.childId) } catch { return invalid("childId must be a canonical UUID") } }
       const common = { ...base, op: "delegate" as const, callerAgentId: caller(), cwd: absolutePath(v.cwd) }
       if (action === "start") {
-        fields(["action", "callerAgentId", "cwd", "task", "ref"], ["backendId", "model"])
-        return { ...common, action, task: validated(() => longText(v.task, "task")), ref: name(v.ref, "ref"), ...optional(v, "backendId", providerId), ...optional(v, "model", value => name(value, "model")) }
+        fields(["action", "callerAgentId", "cwd", "task", "ref"], ["backendId", "model", "mode"])
+        return { ...common, action, task: validated(() => longText(v.task, "task")), ref: name(v.ref, "ref"), ...optional(v, "backendId", providerId), ...optional(v, "model", value => name(value, "model")), ...optional(v, "mode", value => name(value, "mode")) }
       }
       if (action === "ask") { fields(["action", "callerAgentId", "cwd", "childId", "text"]); return { ...common, action, childId: child(), text: validated(() => longText(v.text, "text")) } }
       if (action === "stop") { fields(["action", "callerAgentId", "cwd", "childId"]); return { ...common, action, childId: child() } }

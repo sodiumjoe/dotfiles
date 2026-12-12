@@ -254,7 +254,7 @@ test("a follow-up is refused while another submission to the same child is still
   const stored = { stopped: false, open: null, entries: [] }
   const outbox = { read: async () => { await gate; return stored }, update: async () => null, append: async () => null, list: async () => ({ outboxes: [], unreadable: 0 }), create: async () => stored, flushed: async () => undefined }
   const core = { liveAgents: () => [agent], liveRows: () => [{ agentId: childId, live: { activity: "idle" } }], submitAcp: async () => { submitted++ } }
-  const instance = createBox({ core: core as never, outbox: outbox as never, environment: () => ({}) as never, changed: () => undefined })
+  const instance = createBox({ core: core as never, outbox: outbox as never, environment: () => ({}) as never, defaultBackend: async () => "codex-acp", changed: () => undefined })
   const first = instance.ask(childId, "one"), second = instance.ask(childId, "two")
   await assert.rejects(second, (error: unknown) => error instanceof RequestError && error.code === "BUSY")
   release()
@@ -271,7 +271,7 @@ test("a start is refused with BUSY while the outbox has an unreadable file", { t
   await writeFile(join(root, "children", randomUUID() + ".json"), "{")
   let launched = 0
   const core = { liveAgents: () => [], liveRows: () => [], launch: async () => { launched++; throw new Error("unexpected launch") } }
-  const instance = createBox({ core: core as never, outbox, environment: () => ({}) as never, changed: () => undefined })
+  const instance = createBox({ core: core as never, outbox, environment: () => ({}) as never, defaultBackend: async () => "codex-acp", changed: () => undefined })
   const childId = randomUUID()
   await assert.rejects(instance.start({ childId, parent: { hostId: "laptop", agentId: randomUUID() }, depth: 0, task: "do the work", ref: "master", remote: "example.com/mint", path: "." }), (error: unknown) => error instanceof RequestError && error.code === "BUSY")
   assert.equal(await outbox.read(childId), null)
@@ -302,7 +302,7 @@ const fakeAgent = (agentId: string): FakeAgent => {
   const tuple = { agentId, handlerGeneration: randomUUID(), providerGeneration: randomUUID() }
   return { agentId, phase: "ready", tuple, running: new Set(), conversation: createConversation(tuple) }
 }
-async function fake(t: import("node:test").TestContext, options: { roots?: string[]; wrap?(store: OutboxStore, scanned: (count?: number) => Promise<void>): OutboxStore; launch?(agentId: string): FakeAgent; submit?(): Promise<void>; log?(event: { type: string } & Record<string, unknown>): void } = {}) {
+async function fake(t: import("node:test").TestContext, options: { launches?: Array<Record<string, unknown>>; rejectLaunch?: Error; defaultBackend?: string; roots?: string[]; wrap?(store: OutboxStore, scanned: (count?: number) => Promise<void>): OutboxStore; launch?(agentId: string): FakeAgent; submit?(): Promise<void>; log?(event: { type: string } & Record<string, unknown>): void } = {}) {
   const root = await mkdtemp(join(tmpdir(), "agency-box-"))
   t.after(() => rm(root, { recursive: true, force: true }))
   const store = createOutboxStore(root), past = createOutboxStore(root, () => new Date(Date.now() - 60000))
@@ -313,11 +313,11 @@ async function fake(t: import("node:test").TestContext, options: { roots?: strin
     liveRows: () => agents.map(agent => ({ agentId: agent.agentId, live: { activity: "idle" } })),
     handoffStatus: () => state.pending.length ? { fromGeneration: "older", agents: state.pending, pending: state.pending, failed: [] } : null,
     changed: async () => { state.scans++; await delay(10); return String(state.scans) },
-    launch: async (request: { agentId: string }) => { const agent = (options.launch ?? fakeAgent)(request.agentId); agents.push(agent); return { ready: Promise.resolve(agent) } },
+    launch: async (request: { agentId: string }) => { options.launches?.push(request); if (options.rejectLaunch) throw options.rejectLaunch; const agent = (options.launch ?? fakeAgent)(request.agentId); agents.push(agent); return { ready: Promise.resolve(agent) } },
     stop: async (agentId: string) => { agents.splice(0, agents.length, ...agents.filter(agent => agent.agentId !== agentId)); await scanned() },
     submitAcp: async () => { await options.submit?.() },
   }
-  const instance = createBox({ core: core as never, outbox: options.wrap ? options.wrap(store, scanned) : store, roots: options.roots ?? [], environment: () => ({}) as never, changed: () => undefined, ...(options.log ? { log: options.log } : {}) })
+  const instance = createBox({ core: core as never, outbox: options.wrap ? options.wrap(store, scanned) : store, roots: options.roots ?? [], environment: () => ({}) as never, defaultBackend: async () => (options.defaultBackend ?? "codex-acp") as never, changed: () => undefined, ...(options.log ? { log: options.log } : {}) })
   const watching = () => { const stop = instance.watch(); t.after(stop) }
   const request = (childId: string, extra: Record<string, unknown> = {}) => ({ childId, parent, depth: 0, task: "do the work", ref: "master", remote: "example.com/none", path: ".", ...extra })
   const settled = (childId: string) => until(async () => { const value = await store.read(childId); return value?.stopped ? value : undefined })
@@ -412,4 +412,56 @@ test("a repeated start for the same child is accepted once", { timeout: 10000 },
   await delay(100)
   assert.equal(created, 1)
   assert.equal((await settled(childId)).entries.length, 1)
+})
+
+test("a start applies a requested mode, applies an inherited mode only on the parent's backend, and records the source", { timeout: 60000 }, async t => {
+  const repo = await repos(t), launches: Array<Record<string, unknown>> = []
+  const { store, instance, watching, request } = await fake(t, { roots: [join(repo.root, "src", "*")], launches, defaultBackend: "claude-agent-acp" })
+  watching()
+  await instance.sweep()
+  const run = async (extra: Record<string, unknown>) => {
+    const childId = randomUUID(), before = launches.length
+    await instance.start(request(childId, { remote: normalizeRemote(repo.origin), ref: "feature", ...extra }))
+    await until(async () => launches.length > before ? true : undefined)
+    const value = await store.read(childId)
+    await instance.stop(childId)
+    return { launched: launches.at(-1)!, mode: value?.mode, modeSource: value?.modeSource }
+  }
+  const requested = await run({ mode: "plan" })
+  assert.deepEqual([requested.launched.mode, requested.mode, requested.modeSource], ["plan", "plan", "requested"])
+  const inherited = await run({ inherit: { backendId: "claude-agent-acp", mode: "acceptEdits" } })
+  assert.deepEqual([inherited.launched.mode, inherited.mode, inherited.modeSource], ["acceptEdits", "acceptEdits", "inherited"])
+  const elsewhere = await run({ backendId: "codex-acp", inherit: { backendId: "claude-agent-acp", mode: "acceptEdits" } })
+  assert.equal(Object.hasOwn(elsewhere.launched, "mode"), false)
+  assert.deepEqual([elsewhere.mode, elsewhere.modeSource], [null, "default"])
+  assert.equal(elsewhere.launched.backendId, "codex-acp")
+  assert.equal((await instance.children()).modes, true)
+})
+
+test("a launch that rejects the mode leaves a failed entry naming the mode and the backend", { timeout: 60000 }, async t => {
+  const repo = await repos(t)
+  const { instance, watching, request, settled } = await fake(t, { roots: [join(repo.root, "src", "*")], rejectLaunch: new RequestError("INVALID", "mode nope is not offered; offered: plan, default"), defaultBackend: "claude-agent-acp" }), childId = randomUUID()
+  watching()
+  await instance.sweep()
+  await instance.start(request(childId, { remote: normalizeRemote(repo.origin), ref: "feature", mode: "nope" }))
+  const value = await settled(childId)
+  assert.equal(value.entries[0]!.failure, "START_FAILED")
+  assert.match(value.entries[0]!.text, /nope/)
+  assert.match(value.entries[0]!.text, /claude-agent-acp/)
+  assert.match(value.entries[0]!.text, /not offered/)
+})
+
+test("offers lists pending offers of this box's children only", { timeout: 10000 }, async t => {
+  const { store } = await fake(t), childId = randomUUID(), stranger = randomUUID()
+  await store.create({ childId, parent, depth: 0, ref: "master" })
+  const hostId = "a".repeat(64), handlerGeneration = randomUUID()
+  const pending = (agentId: string, command: string) => ({ ref: { hostId, target: { agentId, handlerGeneration, providerGeneration: randomUUID() }, permissionId: randomUUID(), revision: 1 }, title: "Run", subject: { kind: "execute", rawInput: { command } }, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }], originCwd: "/work", toolCallId: "call" })
+  const mine = pending(childId, "ls"), other = pending(stranger, "rm")
+  const core = { permissions: { snapshot: async () => ({ hostId, handlerGeneration, throughSeq: 1, pending: [mine, other], receipts: [] }) } }
+  const reading = createBox({ core: core as never, outbox: store, environment: () => ({}) as never, defaultBackend: async () => "codex-acp", changed: () => undefined })
+  const result = await reading.offers()
+  assert.equal(result.handlerGeneration, handlerGeneration)
+  assert.equal(result.children.length, 1)
+  assert.equal(result.children[0]!.childId, childId)
+  assert.deepEqual(result.children[0]!.offers.map(value => [value.ref.permissionId, value.summary, value.kind]), [[mine.ref.permissionId, "ls", "execute"]])
 })

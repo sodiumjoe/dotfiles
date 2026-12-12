@@ -29,6 +29,7 @@ export function createRemoteRosters(input: {
   let closed = false, timer: NodeJS.Timeout | undefined
   const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref() })
   const gone = (entry: Entry) => closed || entry.stopped
+  const changed = (hostId: string) => { try { input.onChange?.(hostId) } catch {} }
   async function run(entry: Entry): Promise<void> {
     let after: string | null = null, readAt = 0, failures = 0
     while (!gone(entry)) {
@@ -44,20 +45,22 @@ export function createRemoteRosters(input: {
           readAt = Date.now()
         }
         entry.host = { ...entry.host, state: "online", since: null, error: null }
-        if (revision !== after) try { input.onChange?.(entry.host.hostId) } catch {}
+        if (revision !== after) changed(entry.host.hostId)
         after = revision
         failures = 0
       } catch (error) {
         if (gone(entry)) return
-        const message = error instanceof Error ? error.message : String(error)
+        const message = error instanceof Error ? error.message : String(error), was = entry.host.state
         after = null
         if (message === "UNSUPPORTED_CAPABILITY") {
           entry.host = { ...entry.host, state: "outdated", since: null, error: message }
+          if (was === "online") changed(entry.host.hostId)
           await sleep(outdatedRetryMs)
           continue
         }
         failures++
-        entry.host = { ...entry.host, state: "offline", since: entry.host.state === "offline" ? entry.host.since : Date.now(), error: message }
+        entry.host = { ...entry.host, state: "offline", since: was === "offline" ? entry.host.since : Date.now(), error: message }
+        if (was === "online") changed(entry.host.hostId)
         await sleep(Math.min(backoffMs * 2 ** (failures - 1), maxBackoffMs))
       }
     }
@@ -70,7 +73,7 @@ export function createRemoteRosters(input: {
       if (listing?.names.has(host.hostname)) {
         const name = listing.names.get(host.hostname) ?? null
         entry.host = { ...host, name }
-        if (name !== host.name) try { input.onChange?.(hostId) } catch {}
+        if (name !== host.name) changed(hostId)
       }
       if (!listing?.complete || entry.kept || host.state !== "offline" || host.since === null || host.since >= listing.at || listing.names.has(host.hostname) || !vouched.has(domain(host.hostname) ?? "")) continue
       input.log?.({ type: "remote_host_deleted", hostId, hostname: host.hostname, name: entry.host.name, since: host.since, agents: host.agents.map(row => row.agentId) })

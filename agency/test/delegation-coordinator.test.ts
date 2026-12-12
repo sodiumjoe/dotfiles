@@ -6,10 +6,13 @@ import type { JsonObject } from "../src/agent/session-config.js"
 import { acceptUpward, createCoordinator, parentActivity, parseDelegateRequest, type DelegateRequest } from "../src/delegation/coordinator.js"
 import { UnreadyBox, type Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
+import { parseOfferSet, type ChildOffer, type OfferSet } from "../src/delegation/offers.js"
+import type { PermissionRef } from "../src/agent/permission-types.js"
 import type { OutboxEntry, ParentLink } from "../src/delegation/outbox.js"
 import { unwrapReply } from "../src/delegation/reply.js"
 import { createHostRouter } from "../src/hosts/router.js"
-import type { RemoteHost } from "../src/hosts/remote-rosters.js"
+import { createRemoteRosters, type RemoteHost } from "../src/hosts/remote-rosters.js"
+import type { ProviderId } from "../src/config/validate.js"
 import type { RosterRow } from "../src/live/roster.js"
 import { RequestError } from "../src/live/errors.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
@@ -21,17 +24,22 @@ const agent = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12,
 const parentA: ParentLink = { hostId: devbox, agentId: agent(1) }, parentB: ParentLink = { hostId: devbox, agentId: agent(2) }
 const host = (hostId: string, name: string | null, agents: RosterRow[] = []): RemoteHost => ({ hostId, hostname: (name ?? "box") + ".example", name, state: "online", since: null, handlerGeneration: null, agents, error: null })
 const row = (agentId: string, activity: "idle" | "working", editors = 0, lastActivityAt: string | null = null): RosterRow => ({ agentId, backendId: "codex-acp", cwd: "/w", createdAt: "2026-11-19T00:00:00.000Z", title: null, lastActivityAt,
-  live: { activity, handlerGeneration: agent(90), providerGeneration: agent(91), model: null, mode: null, pendingApprovals: 0, editors } })
+  live: { activity, handlerGeneration: agent(90), providerGeneration: agent(91), model: null, mode: null, pendingApprovals: 0, editors, promptEditors: 0 } })
 const entry = (text: string, delivered = false): OutboxEntry => ({ submissionId: randomUUID(), state: "answer", stopReason: "end_turn", failure: null, text, delivered, at: "2026-11-19T00:00:00.000Z" })
 const view = (childId: string, parent: ParentLink, entries: OutboxEntry[] = [], extra: Partial<ChildView> = {}): ChildView => ({ version: 1, childId, parent, depth: 1, ref: "master", createdAt: "2026-11-19T00:00:00.000Z", open: null, stopped: false, dropped: 0, entries, live: null, title: null, moved: false, ...extra })
+const permissionRef = (box: string, childId: string, n: number): PermissionRef => ({ hostId: box, target: { agentId: childId, handlerGeneration: agent(90), providerGeneration: agent(91) }, permissionId: agent(n), revision: 1 })
+const offer = (box: string, childId: string, n: number): ChildOffer => ({ ref: permissionRef(box, childId, n), title: "Run " + n, summary: "pay test //fees/...", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }], originCwd: "/w", toolCallId: "call-" + n, kind: "execute" })
 const start = (parent: ParentLink) => ({ op: "start" as const, parent, parentName: "", depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: "." })
 
-function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null } = {}) {
-  const boxes = new Map<string, ChildView[]>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
+function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload: JsonObject): Promise<JsonObject>; decide?(hostId: string, payload: JsonObject): Promise<JsonObject>; parentRow?(parent: ParentLink): RosterRow | null; deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; modes?(hostId: string): boolean; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null> } = {}) {
+  const boxes = new Map<string, ChildView[]>(), offers = new Map<string, Array<{ childId: string; offers: ChildOffer[] }>>(), generations = new Map<string, string>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
-    if (payload.op === "children") return { state: "children", children: structuredClone(views) as never }
-    if (payload.op === "child-start") { boxes.set(hostId, [...views, view(String(payload.childId), payload.parent as ParentLink)]); return { state: "accepted", childId: payload.childId! } }
+    if (payload.op === "child-offers") return { state: "offers", handlerGeneration: generations.get(hostId) ?? agent(90), children: structuredClone(offers.get(hostId) ?? []) as never }
+    if (payload.op === "child-offer-set") return options.offerSet ? options.offerSet(hostId, payload) : { state: "accepted" }
+    if (payload.op === "decide") return options.decide ? options.decide(hostId, payload) : { state: "permission", receipt: { state: "applied" } }
+    if (payload.op === "children") return { state: "children", children: structuredClone(views) as never, ...(options.modes?.(hostId) ? { modes: true } : {}) }
+    if (payload.op === "child-start") { boxes.set(hostId, [...views, view(String(payload.childId), payload.parent as ParentLink, [], options.modes?.(hostId) ? { mode: (payload.mode ?? (payload.inherit as { mode: string } | undefined)?.mode ?? null) as string | null, modeSource: payload.mode ? "requested" : payload.inherit ? "inherited" : "default" } : {})]); return { state: "accepted", childId: payload.childId! } }
     if (payload.op === "child-mark") {
       const value = views.find(item => item.childId === payload.childId)!
       for (const item of value.entries) if ((payload.submissionIds as string[]).includes(item.submissionId)) item.delivered = true
@@ -43,12 +51,12 @@ function world(hosts: RemoteHost[], options: { deliver?(payload: JsonObject): Pr
     if (payload.op === "deliver") return options.deliver ? options.deliver(payload) : { state: "delivered" }
     throw new Error("unexpected " + String(payload.op))
   }
-  const coordinator = createCoordinator({ hostId: own, hosts: () => structuredClone(hosts), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), request: async (hostId, payload) => {
+  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => structuredClone(hosts), ...(options.parentRow ? { parentRow: options.parentRow } : {}), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), ...(options.parentSettings ? { parentSettings: options.parentSettings } : {}), request: async (hostId, payload) => {
     calls.push({ hostId, payload: structuredClone(payload) })
     return options.local?.(hostId, payload) ?? answer(hostId, payload)
   } })
   const sent = (op: string) => calls.filter(call => call.payload.op === op)
-  return { boxes, calls, coordinator, sent }
+  return { boxes, offers, generations, calls, coordinator, sent }
 }
 
 test("a start picks a same-origin free box first, then borrows, and fails clearly when none is free", async () => {
@@ -129,7 +137,8 @@ test("a dropped count is reported once in the next label, and a parent on the la
   await until(async () => sent("child-mark").length === 2 ? true : undefined)
   const prefix = "[Agency child " + child.slice(0, 8) + " · laptop-agency-0002 · answer"
   assert.deepEqual(sent("deliver").map(call => [call.hostId, call.payload.label, call.payload.text]), [[own, prefix + " · 2 earlier answers were dropped]", "after a gap"], [own, prefix + "]", "next"]])
-  assert.deepEqual(local.map(value => [value.channel, (value.payload as JsonObject).op, (value.payload as JsonObject).parentAgentId]), [["live-request", "deliver", laptopParent.agentId], ["live-request", "deliver", laptopParent.agentId]])
+  assert.deepEqual(local.filter(value => (value.payload as JsonObject).op === "deliver").map(value => [value.channel, (value.payload as JsonObject).parentAgentId]), [["live-request", laptopParent.agentId], ["live-request", laptopParent.agentId]])
+  assert.deepEqual(local.filter(value => (value.payload as JsonObject).op === "child-offer-set").map(value => [value.channel, ((value.payload as JsonObject).set as JsonObject).parentAgentId]), [["live-request", laptopParent.agentId]])
   router.close()
 })
 
@@ -158,8 +167,8 @@ test("list shows only the caller's children, and ask or stop for another parent'
   coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
   await until(async () => sent("children").length === 2 ? true : undefined)
   await pause(20)
-  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentA }), { state: "children", children: [{ childId: mine, box: "climate-agency-0001", state: "idle", pendingApprovals: 0, answers: { delivered: 1, undelivered: 2 }, moved: false, title: "Fix the build" }] })
-  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentB }), { state: "children", children: [{ childId: theirs, box: "climate-agency-0002", state: "stopped", pendingApprovals: 0, answers: { delivered: 0, undelivered: 1 }, moved: false, title: null }] })
+  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentA }), { state: "children", children: [{ childId: mine, box: "climate-agency-0001", state: "idle", pendingApprovals: 0, answers: { delivered: 1, undelivered: 2 }, moved: false, title: "Fix the build", mode: null, modeSource: null, modeNote: null }] })
+  assert.deepEqual(await coordinator.handle({ op: "list", parent: parentB }), { state: "children", children: [{ childId: theirs, box: "climate-agency-0002", state: "stopped", pendingApprovals: 0, answers: { delivered: 0, undelivered: 1 }, moved: false, title: null, mode: null, modeSource: null, modeNote: null }] })
   const refused = (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND"
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentA, childId: theirs, text: "more" }), refused)
   await assert.rejects(coordinator.handle({ op: "stop", parent: parentA, childId: theirs }), refused)
@@ -172,7 +181,7 @@ test("list shows only the caller's children, and ask or stop for another parent'
 test("a devbox may delegate only for its own agents", async () => {
   const other = "d".repeat(64)
   const { coordinator, calls } = world([host(devbox, "climate"), host(other, "other"), host(boxId(2), "climate-agency-0002")])
-  for (const payload of [start(parentA), { op: "list", parent: parentA }, { op: "ask", parent: parentA, childId: agent(40), text: "more" }, { op: "stop", parent: parentA, childId: agent(40) }]) {
+  for (const payload of [start(parentA), { op: "list", parent: parentA }, { op: "ask", parent: parentA, childId: agent(40), text: "more" }, { op: "stop", parent: parentA, childId: agent(40) }, { op: "decide", parent: parentA, ref: permissionRef(boxId(2), agent(40), 100), optionId: "allow" }]) {
     const reply = await acceptUpward(payload, other, coordinator) as { ok: boolean; error?: { code: string; message: string } }
     assert.equal(reply.ok, false)
     assert.deepEqual(reply.error, { code: "INVALID", message: "a devbox may only delegate for its own agents" })
@@ -193,7 +202,12 @@ test("parseDelegateRequest rejects unknown ops and malformed fields", () => {
   rejects({ op: "ask", parent: parentA, childId: "nope", text: "x" }); rejects({ op: "ask", parent: parentA, childId: agent(5) })
   rejects({ ...start(parentA), depth: 65 }); rejects({ ...start(parentA), depth: 1.5 }); rejects({ ...start(parentA), parentName: "x".repeat(257) })
   rejects({ ...start(parentA), ref: "x".repeat(1025) }); rejects({ ...start(parentA), backendId: 7 }); rejects({ ...start(parentA), task: undefined })
+  rejects({ ...start(parentA), mode: 7 }); rejects({ ...start(parentA), mode: "" }); rejects({ ...start(parentA), mode: "x".repeat(1025) })
+  assert.equal((parseDelegateRequest({ ...start(parentA), mode: "acceptEdits" }) as { mode?: string }).mode, "acceptEdits")
   assert.deepEqual(parseDelegateRequest({ op: "stop", parent: parentA, childId: agent(5) }), { op: "stop", parent: parentA, childId: agent(5) })
+  const decided = { op: "decide", parent: parentA, ref: permissionRef(boxId(1), agent(5), 100), optionId: "allow" }
+  assert.deepEqual(parseDelegateRequest(decided), decided)
+  rejects({ ...decided, ref: { ...decided.ref, revision: 0 } }); rejects({ ...decided, optionId: "" }); rejects({ ...decided, extra: 1 }); rejects({ op: "decide", parent: parentA, ref: decided.ref })
 })
 
 test("an answer for a parent that is gone is marked delivered and its child is stopped", async () => {
@@ -649,7 +663,7 @@ test("lists and cancels a child while its box is being created", { timeout: 5000
   const { coordinator, sent } = world(hosts, { pool: pool.pool })
   const childId = String((await coordinator.handle(start(parentA))).childId)
   await until(async () => pool.created.length ? true : undefined)
-  assert.deepEqual(await listOf(coordinator, parentA), [{ childId, box: pool.created[0]!, state: "creating", pendingApprovals: 0, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null }])
+  assert.deepEqual(await listOf(coordinator, parentA), [{ childId, box: pool.created[0]!, state: "creating", pendingApprovals: 0, answers: { delivered: 0, undelivered: 0 }, moved: false, title: null, mode: null, modeSource: null, modeNote: null }])
   assert.deepEqual(await listOf(coordinator, parentB), [])
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentA, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "BUSY" && error.message === "child " + childId + " is still starting")
   await assert.rejects(coordinator.handle({ op: "ask", parent: parentB, childId, text: "more" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
@@ -865,4 +879,402 @@ test("recovers an unfinished box at start and uses it before it is named", { tim
   assert.equal(sent("child-start")[0]!.hostId, made(9))
   assert.deepEqual(pool.created, [])
   assert.deepEqual((await listOf(coordinator, parentA)).map(value => value.box), ["climate-agency-ab12"])
+})
+
+const settings = (mode: string | null) => async () => ({ backendId: "claude-agent-acp" as ProviderId, mode })
+
+test("an explicit mode only goes to boxes that accept modes", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")]
+  const { coordinator, sent } = world(hosts, { modes: hostId => hostId === boxId(2) })
+  const { childId } = await coordinator.handle({ ...start(parentA), mode: "plan" })
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.deepEqual(sent("child-start").map(call => [call.hostId, call.payload]), [[boxId(2), { op: "child-start", childId: childId!, parent: parentA, depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: ".", mode: "plan" }]])
+  coordinator.changed(boxId(2))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "requested" ? true : undefined)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["requested", null]])
+})
+
+test("an explicit mode with no capable box creates one and fails if the new box is old", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")], pool = fakePool(hosts)
+  const { coordinator, sent } = world(hosts, { pool: pool.pool })
+  const { childId } = await coordinator.handle({ ...start(parentA), mode: "plan" })
+  const [failure] = await until(async () => { coordinator.tick(); return sent("deliver").length ? sent("deliver") : undefined })
+  assert.equal(pool.created.length, 1)
+  assert.equal(failure!.payload.childId, childId)
+  assert.match(String(failure!.payload.label), / · failed\]$/)
+  assert.equal(failure!.payload.text, "the pool box runs an Agency build without delegation modes; push the dotfiles and update the box")
+  await pause(50)
+  assert.equal(sent("child-start").length, 0)
+  assert.equal(sent("deliver").length, 1)
+})
+
+test("an inherited mode is sent as inherit to a capable box", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { modes: () => true, parentSettings: settings("acceptEdits") })
+  await coordinator.handle(start(parentA))
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.deepEqual(call!.payload.inherit, { backendId: "claude-agent-acp", mode: "acceptEdits" })
+  assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  coordinator.changed(boxId(1))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "inherited" ? true : undefined)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["inherited", null]])
+})
+
+test("an inherited mode on an old box starts without it and tells the parent", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { parentSettings: settings("acceptEdits") })
+  await coordinator.handle(start(parentA))
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+  const [notice] = await until(async () => { coordinator.tick(); return sent("deliver").length ? sent("deliver") : undefined })
+  assert.match(String(notice!.payload.label), /mode not inherited/)
+  assert.match(String(notice!.payload.text), /mode not inherited: the box runs an older build/)
+  await pause(50)
+  assert.equal(sent("deliver").length, 1)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["default", "mode not inherited: the box runs an older build"]])
+})
+
+test("an inherited mode prefers a capable box over an old one", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")]
+  const { coordinator, sent } = world(hosts, { modes: hostId => hostId === boxId(2), parentSettings: settings("plan") })
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.deepEqual(sent("child-start").map(call => call.hostId), [boxId(2)])
+})
+
+test("a parent with no live mode inherits nothing", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { parentSettings: settings(null) })
+  await coordinator.handle(start(parentA))
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+  await pause(50)
+  coordinator.tick()
+  await pause(50)
+  assert.equal(sent("deliver").length, 0)
+})
+
+test("a parent settings error starts the child without inheriting", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { modes: () => true, parentSettings: async () => { throw new Error("offline") } })
+  await coordinator.handle(start(parentA))
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+})
+
+test("list reports the outbox mode source of a capable box, not the laptop's guess", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { boxes, coordinator, sent } = world(hosts, { modes: () => true, parentSettings: settings("acceptEdits") })
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  boxes.get(boxId(1))![0]!.modeSource = "default"; boxes.get(boxId(1))![0]!.mode = null
+  coordinator.changed(boxId(1))
+  await until(async () => (await listOf(coordinator, parentA))[0]?.modeSource === "default" ? true : undefined)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.mode, value.modeSource, value.modeNote]), [[null, "default", null]])
+})
+
+test("a start on another backend than the parent's sends no inherit and no notice", async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001")]
+  const { coordinator, sent } = world(hosts, { parentSettings: settings("acceptEdits") })
+  await coordinator.handle({ ...start(parentA), backendId: "codex-acp" })
+  const [call] = await until(async () => sent("child-start").length ? sent("child-start") : undefined)
+  assert.equal(Object.hasOwn(call!.payload, "inherit"), false)
+  assert.equal(Object.hasOwn(call!.payload, "mode"), false)
+  await pause(50)
+  coordinator.tick()
+  await pause(50)
+  assert.equal(sent("deliver").length, 0)
+  assert.deepEqual((await listOf(coordinator, parentA)).map(value => [value.modeSource, value.modeNote]), [["default", null]])
+})
+const pushes = (sent: (op: string) => Array<{ hostId: string; payload: JsonObject }>, parent: ParentLink = parentA) => sent("child-offer-set").filter(call => call.hostId === parent.hostId && (call.payload.set as unknown as OfferSet).parentAgentId === parent.agentId).map(call => parseOfferSet(call.payload.set))
+const permissionIds = (set: OfferSet | undefined) => (set?.offers ?? []).map(value => value.ref.permissionId).sort()
+const watched = (promptEditors: number) => (parent: ParentLink): RosterRow => { const value = row(parent.agentId, "idle"); return { ...value, live: { ...value.live!, promptEditors } } }
+
+test("a child's offers are pushed to its parent as one full set", { timeout: 5000 }, async () => {
+  const [first, second] = [agent(110), agent(111)]
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(first, 1)]), host(boxId(2), "climate-agency-0002", [waiting(second, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(first, parentA)]); boxes.set(boxId(2), [view(second, parentA)])
+  offers.set(boxId(1), [{ childId: first, offers: [offer(boxId(1), first, 100)] }]); offers.set(boxId(2), [{ childId: second, offers: [offer(boxId(2), second, 101)] }])
+  coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
+  const set = await until(async () => { const last = pushes(sent).at(-1); return last?.offers.length === 2 ? last : undefined })
+  assert.equal(set.generation, agent(95))
+  assert.deepEqual(set.more, [])
+  assert.deepEqual([...set.offers].sort((a, b) => a.toolCallId.localeCompare(b.toolCallId)), [{ ...offer(boxId(1), first, 100), childId: first, box: "climate-agency-0001" }, { ...offer(boxId(2), second, 101), childId: second, box: "climate-agency-0002" }])
+  assert.ok(sent("child-offer-set").every(call => call.hostId === devbox && Object.keys(call.payload).sort().join() === "op,set"))
+})
+
+test("an offer replaced at equal count is pushed by ref", { timeout: 5000 }, async () => {
+  const child = agent(112), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 101)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length === 2 ? true : undefined)
+  assert.deepEqual(pushes(sent).map(permissionIds), [[agent(100)], [agent(101)]])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("child-offers").length === 3 ? true : undefined)
+  await pause(30)
+  assert.equal(pushes(sent).length, 2)
+})
+
+test("full state is pushed again when the parent host's Handler generation changes", { timeout: 5000 }, async () => {
+  const child = agent(113), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  coordinator.changed(devbox)
+  await pause(30)
+  assert.equal(pushes(sent).length, 1)
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96) }
+  coordinator.changed(devbox)
+  const after = await until(async () => pushes(sent)[1])
+  assert.deepEqual(after.offers, before!.offers)
+  assert.ok(after.seq > before!.seq)
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96), state: "offline" }
+  coordinator.tick()
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96) }
+  coordinator.changed(devbox)
+  const again = await until(async () => pushes(sent)[2])
+  assert.deepEqual(permissionIds(again), [agent(100)])
+})
+
+test("a parent host that drops and reconnects between reads and ticks gets full state again", { timeout: 5000 }, async t => {
+  const child = agent(118), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  let failing = false
+  const rosters = createRemoteRosters({ intervalMs: 10, waitMs: 20, backoffMs: 10, maxBackoffMs: 40, list: async () => [{ hostId: devbox, hostname: "climate.example" }],
+    wait: async () => { if (failing) throw new Error("BRIDGE_EOF"); await pause(5); return "r1" }, read: async () => ({ handlerGeneration: agent(96), agents: [] }),
+    onChange: hostId => { hosts[0] = { ...rosters.hosts()[0]!, name: "climate" }; coordinator.changed(hostId) } })
+  t.after(() => rosters.close())
+  await until(async () => hosts[0]!.handlerGeneration === agent(96) ? true : undefined)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  await pause(30)
+  const count = pushes(sent).length
+  failing = true
+  await until(async () => rosters.hosts()[0]?.state === "offline" ? true : undefined)
+  failing = false
+  const after = await until(async () => pushes(sent)[count])
+  assert.deepEqual(permissionIds(after), [agent(100)])
+  assert.ok(after.seq > before!.seq)
+})
+
+test("after the first read of a box every parent of its children gets a push, empty or not", { timeout: 5000 }, async () => {
+  const [mine, theirs] = [agent(114), agent(115)]
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(mine, 1)]), host(boxId(2), "climate-agency-0002")]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(mine, parentA)]); boxes.set(boxId(2), [view(theirs, parentB)])
+  offers.set(boxId(1), [{ childId: mine, offers: [offer(boxId(1), mine, 100)] }])
+  coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
+  await until(async () => pushes(sent).length && pushes(sent, parentB).length ? true : undefined)
+  assert.deepEqual(pushes(sent).map(permissionIds), [[agent(100)]])
+  assert.deepEqual(pushes(sent, parentB).map(permissionIds), [[]])
+  coordinator.changed(boxId(2))
+  await until(async () => sent("child-offers").filter(call => call.hostId === boxId(2)).length === 2 ? true : undefined)
+  await pause(30)
+  assert.equal(pushes(sent, parentB).length, 1)
+})
+
+test("a parent whose only child leaves the box's listing gets an empty set, once", { timeout: 5000 }, async () => {
+  const child = agent(119), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  boxes.set(boxId(1), []); offers.set(boxId(1), [])
+  coordinator.changed(boxId(1))
+  const after = await until(async () => pushes(sent)[1])
+  assert.deepEqual(after.offers, [])
+  assert.ok(after.seq > before!.seq)
+  coordinator.tick()
+  coordinator.changed(boxId(1))
+  await until(async () => sent("child-offers").length === 3 ? true : undefined)
+  await pause(30)
+  assert.equal(pushes(sent).length, 2)
+})
+
+test("offers of a box that goes offline are withdrawn from its parents", { timeout: 5000 }, async () => {
+  const child = agent(116), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  hosts[1]!.state = "offline"
+  coordinator.tick()
+  const last = await until(async () => pushes(sent)[1])
+  assert.deepEqual(last.offers, [])
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(boxId(1), child, 100), optionId: "allow" }), (error: unknown) => error instanceof RequestError && error.code === "INVALID" && error.message === "answered elsewhere or withdrawn")
+})
+
+test("a parent host that does not understand child-offer-set keeps the needs-approval message", { timeout: 5000 }, async () => {
+  const child = agent(117), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts, { parentRow: watched(1), offerSet: async () => { throw new Error("UNSUPPORTED_CAPABILITY") } })
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.match(String(notice!.payload.label), / · needs approval\]$/)
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 101)] }])
+  coordinator.changed(boxId(1)); coordinator.changed(devbox); coordinator.tick()
+  await until(async () => sent("child-offers").length >= 2 ? true : undefined)
+  await pause(30)
+  assert.equal(sent("child-offer-set").length, 1)
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96) }
+  coordinator.changed(devbox)
+  await until(async () => sent("child-offer-set").length === 2 ? true : undefined)
+  assert.deepEqual(permissionIds(parseOfferSet(sent("child-offer-set")[1]!.payload.set)), [agent(101)])
+})
+
+test("the needs-approval message is skipped while a prompt-capable editor has the parent open, and sent after five minutes", { timeout: 5000 }, async () => {
+  let clock = T0
+  const child = agent(118), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts, { now: () => clock, parentRow: watched(1) })
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  await pause(30)
+  coordinator.tick()
+  clock += 299999
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  clock += 1
+  coordinator.tick()
+  await until(async () => sent("deliver").length ? true : undefined)
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 1)
+  assert.match(String(sent("deliver")[0]!.payload.label), / · needs approval\]$/)
+})
+
+test("a decision for an offered ref reaches the box once and maps its receipt", { timeout: 5000 }, async () => {
+  const child = agent(119), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])], states = ["applied", "withdrawn", "stale", "uncertain", "claimed"]
+  const { boxes, offers, coordinator, sent } = world(hosts, { decide: async () => ({ state: "permission", receipt: { state: states.shift()! } }) })
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  const decision = { op: "decide" as const, parent: parentA, ref: permissionRef(boxId(1), child, 100), optionId: "allow" }
+  const outcomes = []
+  for (let n = 0; n < 5; n++) outcomes.push(await coordinator.handle(decision))
+  assert.deepEqual(outcomes, ["applied", "elsewhere", "elsewhere", "unknown", "unknown"].map(outcome => ({ state: "decided", outcome, optionId: "allow" })))
+  assert.deepEqual(sent("decide").map(call => [call.hostId, call.payload]), Array.from({ length: 5 }, () => [boxId(1), { op: "decide", ref: decision.ref, optionId: "allow" }]))
+  const upward = await acceptUpward(decision, devbox, coordinator) as { ok: boolean }
+  assert.equal(upward.ok, true)
+  assert.equal(sent("decide").length, 6)
+})
+
+test("a decision for another parent's child is refused", { timeout: 5000 }, async () => {
+  const [mine, theirs] = [agent(120), agent(121)]
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(mine, 1)]), host(boxId(2), "climate-agency-0002", [waiting(theirs, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(mine, parentA)]); boxes.set(boxId(2), [view(theirs, parentB)])
+  offers.set(boxId(1), [{ childId: mine, offers: [offer(boxId(1), mine, 100)] }]); offers.set(boxId(2), [{ childId: theirs, offers: [offer(boxId(2), theirs, 101)] }])
+  coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
+  await until(async () => pushes(sent).length && pushes(sent, parentB).length ? true : undefined)
+  const refused = (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND" && error.message === "not your child"
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(boxId(2), theirs, 101), optionId: "allow" }), refused)
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(boxId(1), agent(122), 102), optionId: "allow" }), refused)
+  assert.equal(sent("decide").length, 0)
+})
+
+test("a decision for a ref no longer offered is refused", { timeout: 5000 }, async () => {
+  const child = agent(123), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  offers.set(boxId(1), [])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length === 2 ? true : undefined)
+  const withdrawn = (error: unknown) => error instanceof RequestError && error.code === "INVALID" && error.message === "answered elsewhere or withdrawn"
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(boxId(1), child, 100), optionId: "allow" }), withdrawn)
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(boxId(1), child, 104), optionId: "allow" }), withdrawn)
+  assert.equal(sent("decide").length, 0)
+})
+
+test("the needs-approval text says the prompt also appears in the parent's chat", { timeout: 5000 }, async () => {
+  const child = agent(124), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 2)])]
+  const { boxes, coordinator, sent } = world(hosts)
+  boxes.set(boxId(1), [view(child, parentA)])
+  coordinator.changed(boxId(1))
+  const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.match(String(notice!.payload.text), /also appear in your chat when the user opens this session/)
+  assert.equal(notice!.payload.text, "This child is waiting for 2 permission approvals on climate-agency-0001, so its turn cannot finish. The prompts also appear in your chat when the user opens this session; otherwise they are answered with :AgencyPermissions in the editor, or with agy permissions on the box. Tell the user; do not try to answer them yourself.")
+})
+
+
+test("a laptop parent whose Handler does not understand child-offer-set is not pushed again", { timeout: 5000 }, async () => {
+  const child = agent(125), laptopParent = { hostId: own, agentId: agent(4) }, hosts = [host(boxId(1), "laptop-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts, { parentRow: watched(1), offerSet: async () => { throw new Error("UNSUPPORTED_CAPABILITY") } })
+  boxes.set(boxId(1), [view(child, laptopParent)])
+  offers.set(boxId(1), [{ childId: child, offers: [{ ...offer(boxId(1), child, 100) }, null as never] }])
+  coordinator.changed(boxId(1))
+  const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.equal(notice!.hostId, own)
+  assert.deepEqual(permissionIds(parseOfferSet(sent("child-offer-set")[0]!.payload.set)), [agent(100)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 101)] }])
+  coordinator.tick(); coordinator.changed(boxId(1)); coordinator.tick()
+  await until(async () => sent("child-offers").length >= 2 ? true : undefined)
+  await pause(30)
+  assert.equal(sent("child-offer-set").length, 1)
+})
+
+test("the needs-approval message is sent after five minutes when the box's offers cannot be read after a capable first read", { timeout: 5000 }, async () => {
+  let failing = false, clock = T0
+  const child = agent(126), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 0)])]
+  const { boxes, coordinator, sent } = world(hosts, { now: () => clock, parentRow: watched(1), local: (_hostId, payload) => payload.op === "child-offers" && failing ? Promise.reject(new RequestError("UNAVAILABLE", "climate-agency-0001 did not answer in time")) : undefined })
+  boxes.set(boxId(1), [view(child, parentA)])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  await pause(30)
+  failing = true
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
+  coordinator.changed(boxId(1))
+  await until(async () => sent("child-offers").length === 2 ? true : undefined)
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  clock += 300000
+  coordinator.tick()
+  const [notice] = await until(async () => sent("deliver").length ? sent("deliver") : undefined)
+  assert.match(String(notice!.payload.label), / · needs approval\]$/)
+})
+
+for (const via of ["changed", "tick"] as const) test("a cached child's first approval is held while a prompt-capable editor has the parent open, seen through " + via, { timeout: 5000 }, async () => {
+  let clock = T0
+  const child = agent(127), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 0)])]
+  const { boxes, offers, coordinator, sent } = world(hosts, { now: () => clock, parentRow: watched(1) })
+  boxes.set(boxId(1), [view(child, parentA)])
+  coordinator.changed(boxId(1))
+  await until(async () => pushes(sent).length ? true : undefined)
+  await pause(30)
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  hosts[1] = host(boxId(1), "climate-agency-0001", [waiting(child, 1)])
+  if (via === "changed") coordinator.changed(boxId(1)); else coordinator.tick()
+  await pause(100)
+  assert.equal(sent("deliver").length, 0)
+  clock += 299999
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 0)
+  clock += 1
+  coordinator.tick()
+  await until(async () => sent("deliver").length ? true : undefined)
+  coordinator.tick()
+  await pause(30)
+  assert.equal(sent("deliver").length, 1)
 })

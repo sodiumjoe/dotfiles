@@ -98,7 +98,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     if (!agent?.owner || agent.phase !== "ready" || agent.tuple.providerGeneration !== target.providerGeneration) throw new AgentError("STALE_ATTACHMENT")
     return agent.owner.respond(requestId, result)
   } })
-  table.useAttention(agent => ({ pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple) }))
+  table.useAttention(agent => ({ pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple), promptEditors: broker.promptAttached(agent.tuple) }))
   permissions.subscribe(event => { if (event.kind === "receipt" && event.receipt.state === "applied") events?.append({ type: "permission_decided", agentId: event.receipt.ref.target.agentId, optionId: event.receipt.optionId }) })
   let frozen = false, closed = false, handingOff = false, handoff: { fromGeneration: string; agents: HandoffAgent[]; pending: Set<string>; failed: Map<string, RequestFailure> } | undefined
 

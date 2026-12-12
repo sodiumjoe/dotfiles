@@ -4,9 +4,9 @@ import { join } from "node:path"
 
 export type ParentLink = { hostId: string; agentId: string }
 export type OutboxEntry = { submissionId: string; state: "answer" | "failed" | "interrupted"; stopReason: string | null; failure: string | null; text: string; delivered: boolean; at: string }
-export type Outbox = { version: 1; childId: string; parent: ParentLink; depth: number; ref: string; createdAt: string; open: string | null; stopped: boolean; dropped: number; entries: OutboxEntry[] }
+export type Outbox = { version: 1; childId: string; parent: ParentLink; depth: number; ref: string; createdAt: string; open: string | null; stopped: boolean; dropped: number; entries: OutboxEntry[]; mode?: string | null; modeSource?: "requested" | "inherited" | "default"; modeNote?: string | null }
 export type OutboxStore = {
-  create(outbox: Omit<Outbox, "version" | "createdAt" | "open" | "stopped" | "dropped" | "entries">): Promise<Outbox>
+  create(outbox: Omit<Outbox, "version" | "createdAt" | "open" | "stopped" | "dropped" | "entries"> & Partial<Pick<Outbox, "mode" | "modeSource" | "modeNote">>): Promise<Outbox>
   read(childId: string): Promise<Outbox | null>
   list(): Promise<{ outboxes: Outbox[]; unreadable: number }>
   update(childId: string, change: (outbox: Outbox) => void): Promise<Outbox | null>

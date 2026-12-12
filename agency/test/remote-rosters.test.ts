@@ -48,6 +48,21 @@ test("a failing host goes offline, keeps its agents and backs off, then comes ba
   assert.equal(back.since, null)
 })
 
+test("a host that drops reports one change while it is offline, then another when it is back", async t => {
+  let failing = false
+  const changes: string[] = []
+  const rosters = createRemoteRosters({ ...timing, onChange: () => { changes.push(rosters.hosts()[0]!.state) }, list: async () => [hostA], wait: async () => { if (failing) throw new Error("BRIDGE_EOF"); await pause(5); return "r1" }, read: async () => ({ handlerGeneration: "g1", agents: [] }) })
+  t.after(() => rosters.close())
+  await until(async () => changes.length === 1 ? true : undefined)
+  failing = true
+  await until(async () => rosters.hosts()[0]?.state === "offline" ? true : undefined)
+  await pause(80)
+  failing = false
+  await until(async () => changes.length === 3 ? true : undefined)
+  await pause(50)
+  assert.deepEqual(changes, ["online", "offline", "online"])
+})
+
 test("an older devbox is marked outdated and retried after the outdated interval", async t => {
   const calls: number[] = []
   const rosters = createRemoteRosters({ ...timing, outdatedRetryMs: 150, list: async () => [hostA], wait: async () => { calls.push(Date.now()); throw new Error("UNSUPPORTED_CAPABILITY") }, read: async () => ({ handlerGeneration: "g1", agents: [] }) })

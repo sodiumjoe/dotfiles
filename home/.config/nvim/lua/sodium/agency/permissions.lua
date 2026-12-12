@@ -1,5 +1,5 @@
 local M = {}
-local function key(ref)
+function M.key(ref)
     assert(type(ref) == "table" and type(ref.hostId) == "string" and #ref.hostId == 64 and ref.hostId:match("^[a-f0-9]+$"))
     local target = ref.target
     assert(type(target) == "table" and type(ref.revision) == "number" and ref.revision > 0 and ref.revision % 1 == 0)
@@ -8,6 +8,7 @@ local function key(ref)
     assert(#values == 6)
     return table.concat(values, ":")
 end
+local key = M.key
 function M.new(deps)
     deps = deps or {}
     local request = deps.request or require("sodium.agency.roster").request

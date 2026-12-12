@@ -9,7 +9,7 @@ function M.new(opts)
     local frames, client = {}, nil
     local manual = opts and opts.first_prompt == "manual"
     client = setmetatable({ provider_config = Config.acp_providers.agency, state = "ready", callbacks = {},
-        subscribers = {}, id_counter = 0, ready_listeners = {}, agent_capabilities = { loadSession = true },
+        subscribers = {}, id_counter = 0, ready_listeners = {}, capabilities = {}, agent_capabilities = { loadSession = true },
         transport = { send = function(_, data)
             local frame = vim.json.decode(data)
             frames[#frames + 1] = frame

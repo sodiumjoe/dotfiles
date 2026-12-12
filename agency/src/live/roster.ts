@@ -4,7 +4,7 @@ import { codexSessionFiles, liveExcerpt, sessionExcerpt, sessionFile, sessionFir
 import { absolutePath, id, object, providerId, type ProviderId } from "../config/validate.js"
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
-export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number }
+export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number }
 export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
@@ -34,7 +34,7 @@ export function parseRosterRow(raw: unknown): RosterRow {
   const live = object(value.live)
   if (!["starting", "idle", "working", "stopping"].includes(String(live.activity))) throw new Error("INVALID_HOST_REPLY")
   const count = (field: unknown): number => { if (field === undefined) return 0; if (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0) throw new Error("INVALID_HOST_REPLY"); return field }
-  return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors) } }
+  return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors), promptEditors: count(live.promptEditors) } }
 }
 
 export function liveRows(table: LiveTable): RosterRow[] { return table.all().map(agent => liveRow(table, agent)).sort(order) }

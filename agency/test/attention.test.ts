@@ -5,7 +5,7 @@ import type { RosterRow } from "../src/live/roster.js"
 
 const agent = "00000000-0000-4000-8000-000000000002"
 const row = (pendingApprovals: number, editors: number, providerGeneration = "00000000-0000-4000-8000-000000000003", title: string | null = "Investigate jest"): RosterRow => ({ agentId: agent, backendId: "codex-acp", cwd: "/w", createdAt: "2026-11-18T00:00:00.000Z", title, lastActivityAt: null,
-  live: { activity: "working", handlerGeneration: "00000000-0000-4000-8000-000000000001", providerGeneration, model: null, mode: null, pendingApprovals, editors } })
+  live: { activity: "working", handlerGeneration: "00000000-0000-4000-8000-000000000001", providerGeneration, model: null, mode: null, pendingApprovals, editors, promptEditors: 0 } })
 const host = (...agents: RosterRow[]): AttentionHost[] => [{ hostId: "b".repeat(64), label: "agency-pool-2", agents }]
 
 test("an approval on an agent nobody has open notifies once, and a second approval notifies again", () => {
