@@ -469,6 +469,28 @@ describe("Agency active-agent snapshot", function()
         assert.are.equal("Offline", picker.list:get(4).status)
     end)
 
+    it("shows an agent's name before its title for local and remote rows", function()
+        local named = row("agent-n")
+        named.name, named.display.title = "hubble", "task"
+        local raw = { agentId = "agent-s", backendId = "codex-acp", cwd = "/work", createdAt = "2026-11-17T00:00:00.000Z", title = "survey", name = "scout",
+            lastActivityAt = vim.NIL, live = { activity = "idle", handlerGeneration = "handler", providerGeneration = "provider-s", model = vim.NIL, mode = vim.NIL } }
+        local roster = require("sodium.agency.roster").hosts({ hosts = {
+            { hostId = string.rep("b", 64), hostname = "worker.example", name = "worker", state = "online", handlerGeneration = "handler", agents = { raw } },
+        } })
+        local picker = open(local_controller({
+            page = function(_, callback) callback(nil, { agents = { named }, handlerGeneration = "handler" }) end,
+            read_roster = function(callback) callback(nil, roster) end,
+        }))
+        settle(picker, 2)
+        local item = picker.list:get(1)
+        assert.are.equal("hubble: task", item.title)
+        assert.is_true(vim.tbl_contains(item.preview, string.format("%-14s%s", "Name:", "hubble")))
+        assert.is_truthy(picker.list:get(2).title:find("^scout: "))
+        assert.has_error(function()
+            require("sodium.agency.control").row(vim.tbl_extend("force", raw, { agentId = "00000000-0000-4000-8000-000000000001", live = vim.NIL, name = 5 }))
+        end)
+    end)
+
     it("gets fresh data on reopening", function()
         local rows = { row("agent-a"), row("agent-b"), row("agent-c") }
         local controller = {

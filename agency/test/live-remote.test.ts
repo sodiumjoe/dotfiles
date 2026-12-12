@@ -3,9 +3,14 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
+import { stat } from "node:fs/promises"
+import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
+import { until } from "./control-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { connectHandlerBridge } from "../src/bridge/handler-client.js"
+import { createNameStore } from "../src/names/store.js"
+import { NOT_CONNECTED, OLD_LAPTOP } from "../src/names/naming.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
@@ -111,5 +116,78 @@ test("the runtime bridge forwards delegate requests", { timeout: 60000 }, async 
   assert.deepEqual(result, { state: "delegate", value: { state: "children", children: [] } })
   assert.equal(seen.length, 1)
   assert.equal((seen[0] as { op: string }).op, "list")
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("a remote answers the index read with indexed, named and live agents and keeps the laptop's confirmation", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t), a = (await f.start()).agentId, b = (await f.start()).agentId
+  await f.prompt(b, "hello")
+  await f.stop(b)
+  const c = randomUUID(), store = createNameStore(f.paths.persistentRoot)
+  await store.set(a, "scout")
+  await store.set(c, "ghost")
+  const confirmed = { hostLabel: "climate", names: [{ agentId: a, name: "scout" }] }
+  const reply = await transport.request("live-request", { op: "index", confirmed }) as { ok: boolean; result: { state: string; agents: unknown[] } }
+  assert.ok(reply.ok)
+  assert.equal(reply.result.state, "index")
+  const expected = [{ agentId: a, name: "scout", live: true }, { agentId: b, name: null, live: false }, { agentId: c, name: "ghost", live: false }].sort((x, y) => x.agentId < y.agentId ? -1 : 1)
+  assert.deepEqual(reply.result.agents, expected)
+  assert.deepEqual(await store.confirmed(), confirmed)
+  const bad = await transport.request("live-request", { op: "index", confirmed: { hostLabel: 5, names: [] } }) as { ok: boolean; error: { code: string } }
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, "INVALID")
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the runtime bridge forwards a devbox's names requests, and the devbox reports an older or absent laptop", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, seen: Array<[string, unknown]> = []
+  let refuse = false
+  transport.peer.onRequest(async (channel, payload) => {
+    seen.push([channel, payload])
+    if (refuse) throw new Error("UNSUPPORTED_CAPABILITY")
+    const confirmed = { hostLabel: "climate", names: [{ agentId: a, name: "scout" }] }
+    return { protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result: { state: "claimed", agent: { agentId: a, hostId: f.paths.hostKey, host: "climate", name: "scout" }, confirmed } }
+  })
+  const named = await f.request({ op: "name", target: a, name: "scout" }) as { state: string; agent: { agentId: string; host: string; name: string } }
+  assert.deepEqual([named.state, named.agent.agentId, named.agent.host, named.agent.name], ["named", a, "climate", "scout"])
+  assert.deepEqual(seen, [["names", { op: "claim", agentId: a, name: "scout" }]])
+  assert.equal((await createNameStore(f.paths.persistentRoot).list()).get(a), "scout")
+  refuse = true
+  assert.deepEqual(await f.failure(f.request({ op: "name", target: a, name: "scout2" })), { code: "UNAVAILABLE", message: OLD_LAPTOP })
+  transport.close(); await transport.closed
+  const absent = await until(async () => {
+    const failure = await f.failure(f.request({ op: "name", target: a, name: "scout2" }))
+    return failure.message === NOT_CONNECTED ? failure : undefined
+  }, 15000)
+  assert.equal(absent.code, "UNAVAILABLE")
+  const resolved = await f.request({ op: "resolve", target: "scout" }) as { state: string; agent: { agentId: string; host: string } }
+  assert.deepEqual([resolved.state, resolved.agent.agentId, resolved.agent.host], ["resolved", a, "climate"])
+  await f.verifyZeroSurvivors()
+})
+
+test("forgetting a named agent on a connected devbox frees its name on the laptop, and a failure does not fail the forget", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, b = (await f.start()).agentId, seen: unknown[] = []
+  let refuse = false
+  transport.peer.onRequest(async (channel, payload) => {
+    if (channel !== "names") throw new Error("unexpected " + channel)
+    seen.push(payload)
+    if (refuse) throw new Error("UNSUPPORTED_CAPABILITY")
+    const { agentId, name } = payload as { agentId: string; name: string | null }
+    return { protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result: { state: "claimed", agent: { agentId, hostId: f.paths.hostKey, host: "climate", name }, confirmed: { hostLabel: "climate", names: [] } } }
+  })
+  await f.request({ op: "name", target: a, name: "scout" })
+  await f.request({ op: "name", target: b, name: "ranger" })
+  for (const agentId of [a, b]) { await f.prompt(agentId, "hello"); await f.stop(agentId) }
+  assert.deepEqual(await f.forget(a), { state: "forgotten", agentId: a })
+  assert.deepEqual(seen.slice(2), [{ op: "claim", agentId: a, name: null }])
+  refuse = true
+  assert.deepEqual(await f.forget(b), { state: "forgotten", agentId: b })
+  assert.deepEqual(seen.slice(3), [{ op: "claim", agentId: b, name: null }])
+  assert.deepEqual((await f.events()).filter(event => event.type === "name_release_failed").map(event => [event.agentId, event.message]), [[b, OLD_LAPTOP]])
+  assert.equal((await createNameStore(f.paths.persistentRoot).list()).size, 0)
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

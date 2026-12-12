@@ -5,7 +5,7 @@ import { absolutePath, id, object, providerId, type ProviderId } from "../config
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
 export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number }
-export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null }
+export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null; name?: string | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
 export type FirstPrompt = { state: "first-prompt"; agentId: string; text: string | null }
@@ -35,6 +35,10 @@ export function parseRosterRow(raw: unknown): RosterRow {
   if (!["starting", "idle", "working", "stopping"].includes(String(live.activity))) throw new Error("INVALID_HOST_REPLY")
   const count = (field: unknown): number => { if (field === undefined) return 0; if (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0) throw new Error("INVALID_HOST_REPLY"); return field }
   return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors), promptEditors: count(live.promptEditors) } }
+}
+
+export function withNames(rows: RosterRow[], names: ReadonlyMap<string, string>): RosterRow[] {
+  return rows.map(row => ({ ...row, name: names.get(row.agentId) ?? null }))
 }
 
 export function liveRows(table: LiveTable): RosterRow[] { return table.all().map(agent => liveRow(table, agent)).sort(order) }

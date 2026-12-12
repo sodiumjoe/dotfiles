@@ -31,7 +31,7 @@ const permissionRef = (box: string, childId: string, n: number): PermissionRef =
 const offer = (box: string, childId: string, n: number): ChildOffer => ({ ref: permissionRef(box, childId, n), title: "Run " + n, summary: "pay test //fees/...", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }], originCwd: "/w", toolCallId: "call-" + n, kind: "execute" })
 const start = (parent: ParentLink) => ({ op: "start" as const, parent, parentName: "", depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: "." })
 
-function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload: JsonObject): Promise<JsonObject>; decide?(hostId: string, payload: JsonObject): Promise<JsonObject>; parentRow?(parent: ParentLink): RosterRow | null; deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; modes?(hostId: string): boolean; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null> } = {}) {
+function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload: JsonObject): Promise<JsonObject>; decide?(hostId: string, payload: JsonObject): Promise<JsonObject>; parentRow?(parent: ParentLink): RosterRow | null; deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; modes?(hostId: string): boolean; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null } = {}) {
   const boxes = new Map<string, ChildView[]>(), offers = new Map<string, Array<{ childId: string; offers: ChildOffer[] }>>(), generations = new Map<string, string>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
@@ -51,7 +51,7 @@ function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload
     if (payload.op === "deliver") return options.deliver ? options.deliver(payload) : { state: "delivered" }
     throw new Error("unexpected " + String(payload.op))
   }
-  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => structuredClone(hosts), ...(options.parentRow ? { parentRow: options.parentRow } : {}), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), ...(options.parentSettings ? { parentSettings: options.parentSettings } : {}), request: async (hostId, payload) => {
+  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => structuredClone(hosts), ...(options.parentRow ? { parentRow: options.parentRow } : {}), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), ...(options.parentSettings ? { parentSettings: options.parentSettings } : {}), ...(options.childName ? { childName: options.childName } : {}), request: async (hostId, payload) => {
     calls.push({ hostId, payload: structuredClone(payload) })
     return options.local?.(hostId, payload) ?? answer(hostId, payload)
   } })
@@ -1004,6 +1004,22 @@ test("a child's offers are pushed to its parent as one full set", { timeout: 500
   assert.deepEqual(set.more, [])
   assert.deepEqual([...set.offers].sort((a, b) => a.toolCallId.localeCompare(b.toolCallId)), [{ ...offer(boxId(1), first, 100), childId: first, box: "climate-agency-0001" }, { ...offer(boxId(2), second, 101), childId: second, box: "climate-agency-0002" }])
   assert.ok(sent("child-offer-set").every(call => call.hostId === devbox && Object.keys(call.payload).sort().join() === "op,set"))
+})
+
+test("a child's name reaches its parent's offers only when the name source gives one", { timeout: 5000 }, async () => {
+  const child = agent(113), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  for (const given of ["scout", null]) {
+    const calls: unknown[][] = []
+    const { boxes, offers, coordinator, sent } = world(hosts, { childName: (...args) => { calls.push(args); return given } })
+    boxes.set(boxId(1), [view(child, parentA)])
+    offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+    coordinator.changed(boxId(1))
+    const set = await until(async () => { const last = pushes(sent).at(-1); return last?.offers.length === 1 ? last : undefined })
+    if (given) {
+      assert.equal(set.offers[0]!.childName, "scout")
+      assert.ok(calls.some(args => args[0] === boxId(1) && args[1] === child && args[2] === parentA.hostId))
+    } else assert.equal("childName" in set.offers[0]!, false)
+  }
 })
 
 test("an offer replaced at equal count is pushed by ref", { timeout: 5000 }, async () => {

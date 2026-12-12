@@ -2,9 +2,10 @@ import { absolutePath, id, keys, object, text } from "../config/validate.js"
 import { parsePermissionRef, type PermissionOffer, type PermissionRef } from "../agent/permission-types.js"
 import type { JsonObject } from "../agent/session-config.js"
 import { RequestError } from "../live/errors.js"
+import { isName } from "../names/store.js"
 
 export type ChildOffer = { ref: PermissionRef; title: string; summary: string; options: JsonObject[]; originCwd: string; toolCallId: string; kind: string | null }
-export type ParentOffer = ChildOffer & { childId: string; box: string }
+export type ParentOffer = ChildOffer & { childId: string; box: string; childName?: string }
 
 export const SUMMARY_BYTES = 4096
 export const SET_BYTES = 262144
@@ -90,7 +91,9 @@ function bounded(value: unknown, limit: number): string {
 export function parseParentOffer(raw: unknown): ParentOffer {
   try {
     const v = object(raw)
-    keys(v, ["ref", "title", "summary", "options", "originCwd", "toolCallId", "kind", "childId", "box"])
+    const named = Object.hasOwn(v, "childName")
+    keys(v, ["ref", "title", "summary", "options", "originCwd", "toolCallId", "kind", "childId", "box", ...(named ? ["childName"] : [])])
+    if (named && !isName(v.childName)) invalid()
     if (!Array.isArray(v.options) || v.options.length > MAX_OPTIONS) invalid()
     const options = v.options.map(item => {
       const option = object(item)
@@ -99,7 +102,7 @@ export function parseParentOffer(raw: unknown): ParentOffer {
       return structuredClone(option) as JsonObject
     })
     if (v.kind !== null) text(v.kind)
-    return { ref: parsePermissionRef(v.ref), title: bounded(v.title, TITLE_BYTES), summary: bounded(v.summary, SUMMARY_BYTES), options, originCwd: absolutePath(v.originCwd), toolCallId: text(v.toolCallId), kind: v.kind as string | null, childId: id(v.childId), box: text(v.box) }
+    return { ref: parsePermissionRef(v.ref), title: bounded(v.title, TITLE_BYTES), summary: bounded(v.summary, SUMMARY_BYTES), options, originCwd: absolutePath(v.originCwd), toolCallId: text(v.toolCallId), kind: v.kind as string | null, childId: id(v.childId), box: text(v.box), ...(named ? { childName: v.childName as string } : {}) }
   } catch (error) {
     if (error instanceof RequestError) throw error
     return invalid()

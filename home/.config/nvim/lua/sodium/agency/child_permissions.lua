@@ -80,7 +80,7 @@ end
 local function draw(manager, id, key, offer)
     Stream.flush(manager)
     manager.message_writer:write_tool_call_block({ tool_call_id = id, kind = "other",
-        argument = "child " .. offer.childId:sub(1, 8) .. " · " .. offer.box .. " · " .. offer.title, status = "pending",
+        argument = "child " .. (type(offer.childName) == "string" and offer.childName .. " (" .. offer.childId:sub(1, 8) .. ")" or offer.childId:sub(1, 8)) .. " · " .. offer.box .. " · " .. offer.title, status = "pending",
         body = offer.summary ~= "" and vim.split(offer.summary, "\n", { plain = true }) or nil })
     local request, callback = offer_request(manager, id, key, offer)
     require("agentic.utils.hooks").invoke("on_request_permission", { request = request, session_id = manager.session_id,

@@ -48,12 +48,13 @@ function M.item(view, fields)
     local title, metadata = require("sodium.agentic_sessions").parse_title(raw, true)
     title = vim.trim(title:gsub("%c", " "):gsub("%s+", " "))
     if title == "" then title = "New conversation" end
+    if type(view.name) == "string" then title = view.name .. ": " .. title end
     local at = type(record.lastActivityAt) == "string" and record.lastActivityAt or nil
     local item = { id = fields.id or record.definition.agentId, view = vim.deepcopy(view), title = title, label = fields.label or "local",
         model = M.model(record), age = M.age(at), epoch = M.epoch(at), status = fields.status,
         excerpt = { agentId = record.definition.agentId, key = record.definition.agentId .. "@" .. tostring(at) } }
     local preview = { title, "" }
-    for _, field in ipairs({ { "Directory:", record.definition.cwd }, { "Model:", item.model }, { "Status:", fields.status_detail or fields.status },
+    for _, field in ipairs({ { "Name:", type(view.name) == "string" and view.name or nil }, { "Directory:", record.definition.cwd }, { "Model:", item.model }, { "Status:", fields.status_detail or fields.status },
         { "Last active:", item.age ~= "" and (item.age == "now" and "just now" or item.age .. " ago") or nil }, { "Session ID:", record.definition.agentId },
         { "Project root:", metadata.project_root }, { "Branch:", metadata.branch }, { "Plan:", metadata.plan } }) do
         if type(field[2]) == "string" and field[2] ~= "" then preview[#preview + 1] = string.format("%-14s%s", field[1], field[2]) end
