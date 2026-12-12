@@ -46,6 +46,9 @@ import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { NAME_OPS, answerIndex } from "../names/index-read.js"
 import { createNameStore } from "../names/store.js"
+import { createNameHub } from "../names/hub.js"
+import { createHostLabel, createNaming, type Naming } from "../names/naming.js"
+import { createHostRole } from "../hosts/role.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
 import { DEFAULT_ROOTS } from "../delegation/checkout.js"
 import { acceptUpward, createCoordinator, parentActivity, type Coordinator, type DelegateRequest } from "../delegation/coordinator.js"
@@ -130,6 +133,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   let ownershipTimer: NodeJS.Timeout | undefined, superseded = false
   let coordinator: Coordinator | undefined
   let delegateEntry: ReturnType<typeof createDelegateEntry> | undefined
+  let naming: Naming | undefined
   let watchingTable = false
   let bridge: HandlerBridge | undefined
   let acpServer: Awaited<ReturnType<typeof startAcpServer>> | undefined
@@ -222,7 +226,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       return { protocol: PROTOCOL, requestId: request.requestId, handlerGeneration: options.generation, ok: true, result: structuredClone({ ...state, issues: [...(state.issues ?? [])] }) }
     }
     const ready = () => state.phase === "ready" && !closing && !termination
-    const dispatchRequest = async (raw: unknown): Promise<LiveReply> => core && state.phase === "ready" && !closing && !termination ? dispatchLive(core, raw, delegateEntry) : liveErrorReply({ requestId: typeof (raw as { requestId?: unknown }).requestId === "string" ? (raw as { requestId: string }).requestId : randomUUID() }, new RequestError("UNAVAILABLE", "the Handler is not ready"))
+    const dispatchRequest = async (raw: unknown): Promise<LiveReply> => core && state.phase === "ready" && !closing && !termination ? dispatchLive(core, raw, delegateEntry, naming) : liveErrorReply({ requestId: typeof (raw as { requestId?: unknown }).requestId === "string" ? (raw as { requestId: string }).requestId : randomUUID() }, new RequestError("UNAVAILABLE", "the Handler is not ready"))
     server = await bindPrivateSocket(options.paths.runtimeRoot, "handler.sock", socket => {
       sockets.add(socket)
       socket.once("close", () => sockets.delete(socket))
@@ -290,9 +294,13 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     })
     const coreBridge = bridge
     const inventory = createHostInventory(root)
+    const role = createHostRole({ root, enrolled: async () => (await inventory.list()).length })
     router = createHostRouter({ hostId: options.paths.hostKey, inventory, local: (channel, payload, signal) => coreBridge.dispatch(channel, payload, signal ?? new AbortController().signal), connect: enrollment => connectBridge(enrollment, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"] }),
       upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator) })
-    const relay = registerHostRouter({ bridge, router, onOwners: count => { if (count === 0) offers.clear("withdrawn: lost connection to the laptop") } })
+    const relay = registerHostRouter({ bridge, router, onOwners: count => {
+      if (count === 0) offers.clear("withdrawn: lost connection to the laptop")
+      else void role.markRelayOwner().catch(error => events.append({ type: "relay_marker_failed", message: String(error).slice(0, 512) }))
+    } })
     const hosts = router
     const listing = createRemoteListing({
       run: () => runPayListing(),
@@ -312,6 +320,11 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       onChange: hostId => coordinator?.changed(hostId),
     })
     const remoteHosts = remotes
+    const label = createHostLabel({ role: () => role.role(), store: names })
+    const hub = createNameHub({ root, hostId: options.paths.hostKey, local: names, hosts: () => remoteHosts.hosts(), ownLabel: label })
+    await hub.load()
+    naming = createNaming({ hostId: options.paths.hostKey, store: names, hub, role: () => role.role(), hostLabel: label, known: agentId => servedCore.known(agentId), owners: () => relay.owners(),
+      upward: payload => relay.upward(payload, AbortSignal.timeout(8000), "names") })
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
     const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, generation: options.generation, hosts: () => remoteHosts.hosts(), activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()),
       parentRow: parent => (parent.hostId === options.paths.hostKey ? servedCore.liveRows() : remoteHosts.hosts().find(value => value.hostId === parent.hostId)?.agents ?? []).find(row => row.agentId === parent.agentId) ?? null,

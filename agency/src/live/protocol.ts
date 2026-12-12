@@ -7,6 +7,8 @@ import { absolutePath, id, keys, object, providerId, type ProviderId } from "../
 import { ControlError } from "../control/protocol.js"
 import { encodeFrame, receiveFrame } from "../control/wire.js"
 import type { HandoffStatus, PromptResult } from "./core.js"
+import type { AgentAddress } from "../names/hub.js"
+import { BAD_TARGET, isName, parseName } from "../names/store.js"
 import { longText, validated } from "../delegation/requests.js"
 import { parseRequestFailure, RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import type { ModelListing } from "./models.js"
@@ -23,14 +25,16 @@ export type LiveOperation =
   | { op: "agents" | "models" | "permissions" }
   | { op: "decide"; ref: PermissionRef; optionId: string }
   | { op: "delegate"; action: "start" | "ask" | "stop" | "list"; callerAgentId: string; cwd: string; task?: string; ref?: string; backendId?: ProviderId; model?: string; mode?: string; childId?: string; text?: string }
+  | { op: "resolve"; target: string }
+  | { op: "name"; target: string; name: string | null; callerAgentId?: string }
 export type LiveRequest = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & LiveOperation
 export type LiveResult = { state: "agent"; agent: RosterRow } | PromptResult | { state: "agents"; handlerGeneration: string; agents: RosterRow[]; handoff?: HandoffStatus }
   | { state: "forgotten"; agentId: string } | ConversationExcerpt | Transcript
   | { state: "models"; defaultBackendId: ProviderId; backends: ModelListing[] } | { state: "permissions"; snapshot: PermissionSnapshot } | { state: "permission"; receipt: PermissionReceipt }
-  | { state: "delegate"; value: JsonObject }
+  | { state: "delegate"; value: JsonObject } | { state: "resolved"; agent: AgentAddress } | { state: "named"; agent: AgentAddress }
 export type LiveReply = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & ({ ok: true; result: LiveResult } | { ok: false; error: RequestFailure })
 
-const PROMPT_BYTES = 262144
+const PROMPT_BYTES = 262144, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
 function name(value: unknown, label: string): string { if (typeof value !== "string" || !value.trim() || value.length > 1024) invalid(label + " must be a non-empty string"); return value }
 const optional = <T>(v: Record<string, unknown>, key: string, parse: (value: unknown) => T): { [key: string]: T } => Object.hasOwn(v, key) ? { [key]: parse(v[key]) } : {}
@@ -40,8 +44,9 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
   try { v = object(raw); requestId = id(v.requestId) } catch { return invalid("malformed request") }
   if (v.protocol !== REQUEST_PROTOCOL) invalid("unsupported request protocol")
   const fields = (required: string[], optional: string[] = []) => { try { keys(v, ["protocol", "requestId", "op", ...required, ...optional.filter(key => Object.hasOwn(v, key))]) } catch { invalid("unexpected or missing fields for " + String(v.op)) } }
-  const agent = (): string => { try { return id(v.agentId) } catch { return invalid("agentId must be a canonical UUID") } }
-  const base = { protocol: REQUEST_PROTOCOL, requestId }
+  const uuid = (value: unknown, key: string): string => { try { return id(value) } catch { return invalid(key + " must be a canonical UUID") } }
+  const agent = (): string => uuid(v.agentId, "agentId"), base = { protocol: REQUEST_PROTOCOL, requestId }
+  const target = (): string => typeof v.target === "string" && (UUID.test(v.target) || isName(v.target)) ? v.target : invalid(BAD_TARGET)
   try {
     if (v.op === "start") {
       fields(["agentId", "cwd", "environment"], ["backendId", "model", "mode", "settings"])
@@ -67,9 +72,8 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
     if (v.op === "agents" || v.op === "models" || v.op === "permissions") { fields([]); return { ...base, op: v.op } }
     if (v.op === "decide") { fields(["ref", "optionId"]); return { ...base, op: "decide", ref: parsePermissionRef(v.ref), optionId: name(v.optionId, "optionId") } }
     if (v.op === "delegate") {
-      const action = v.action, caller = (): string => { try { return id(v.callerAgentId) } catch { return invalid("callerAgentId must be a canonical UUID") } }
-      const child = (): string => { try { return id(v.childId) } catch { return invalid("childId must be a canonical UUID") } }
-      const common = { ...base, op: "delegate" as const, callerAgentId: caller(), cwd: absolutePath(v.cwd) }
+      const action = v.action, child = (): string => uuid(v.childId, "childId")
+      const common = { ...base, op: "delegate" as const, callerAgentId: uuid(v.callerAgentId, "callerAgentId"), cwd: absolutePath(v.cwd) }
       if (action === "start") {
         fields(["action", "callerAgentId", "cwd", "task", "ref"], ["backendId", "model", "mode"])
         return { ...common, action, task: validated(() => longText(v.task, "task")), ref: name(v.ref, "ref"), ...optional(v, "backendId", providerId), ...optional(v, "model", value => name(value, "model")), ...optional(v, "mode", value => name(value, "mode")) }
@@ -78,6 +82,11 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
       if (action === "stop") { fields(["action", "callerAgentId", "cwd", "childId"]); return { ...common, action, childId: child() } }
       if (action === "list") { fields(["action", "callerAgentId", "cwd"]); return { ...common, action } }
       invalid("unknown delegate action")
+    }
+    if (v.op === "resolve") { fields(["target"]); return { ...base, op: "resolve", target: target() } }
+    if (v.op === "name") {
+      fields(["target", "name"], ["callerAgentId"])
+      return { ...base, op: "name", target: target(), name: v.name === null ? null : parseName(v.name), ...optional(v, "callerAgentId", value => uuid(value, "callerAgentId")) }
     }
   } catch (error) { if (error instanceof RequestError) throw error; invalid("invalid " + String(v.op) + " request") }
   return invalid("unknown operation " + String(v.op).slice(0, 64))
@@ -94,7 +103,7 @@ export function parseLiveReply(raw: unknown, request: LiveRequest): LiveReply {
   return { protocol: REQUEST_PROTOCOL, requestId: request.requestId, ok: true, result: object(v.result) as LiveResult }
 }
 
-export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : ["agents", "permissions", "excerpt", "transcript"].includes(op) ? 10000 : 300000 }
+export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : ["agents", "permissions", "excerpt", "transcript", "resolve", "name"].includes(op) ? 10000 : 300000 }
 
 export async function exchangeLive(socket: Socket, request: LiveRequest, timeoutMs = liveTimeout(request.op)): Promise<LiveReply> {
   try {

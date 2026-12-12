@@ -116,6 +116,43 @@ test("a devbox refuses a laptop reply that does not match its claim", async t =>
   await assert.rejects(naming.resolve("scout", "any"), rejects("FAILED", INVALID_REPLY))
 })
 
+test("a devbox labels its own agents itself and refuses a claim whose host label disagrees with the confirmation", async t => {
+  const { state, store, naming } = await setup(t, "devbox")
+  state.owners = 1
+  state.answer = async () => reply({ state: "resolved", agent: { agentId: U, hostId: own, host: "laptop", name: "scout" } })
+  assert.deepEqual(await naming.resolve("scout", "local"), { agentId: U, hostId: own, host: "devbox-7", name: "scout" })
+  assert.deepEqual(await naming.resolve(U, "any"), { agentId: U, hostId: own, host: "devbox-7", name: "scout" })
+  state.answer = async () => reply({ state: "claimed", agent: { agentId: A, hostId: own, host: "other", name: "hubble" }, confirmed: { hostLabel: "climate", names: [{ agentId: A, name: "hubble" }] } })
+  await assert.rejects(naming.name({ target: A, name: "hubble" }), rejects("FAILED", INVALID_REPLY))
+  assert.equal((await store.list()).size, 0)
+  state.answer = async () => reply({ state: "claimed", agent: { agentId: A, hostId: own, host: "laptop", name: "hubble" }, confirmed: { hostLabel: null, names: [{ agentId: A, name: "hubble" }] } })
+  assert.deepEqual(await naming.name({ target: A, name: "hubble" }), { agentId: A, hostId: own, host: "devbox-7", name: "hubble" })
+})
+
+test("a devbox sends one claim at a time, so an older reply cannot overwrite a newer name", async t => {
+  const { state, calls, store, naming } = await setup(t, "devbox")
+  state.owners = 1
+  let release!: () => void
+  const held = new Promise<void>(resolve => { release = resolve })
+  state.answer = async payload => {
+    const name = payload.name as string
+    if (name === "one") await held
+    return reply({ state: "claimed", agent: { agentId: A, hostId: own, host: "climate", name }, confirmed: { hostLabel: "climate", names: [{ agentId: A, name }] } })
+  }
+  const first = naming.name({ target: A, name: "one" }), second = naming.name({ target: A, name: "two" })
+  await new Promise(resolve => setTimeout(resolve, 20))
+  assert.deepEqual(calls, [{ op: "claim", agentId: A, name: "one" }])
+  release()
+  assert.equal((await first).name, "one")
+  assert.equal((await second).name, "two")
+  assert.deepEqual(await store.list(), new Map([[A, "two"]]))
+  assert.deepEqual(await store.confirmed(), { hostLabel: "climate", names: [{ agentId: A, name: "two" }] })
+  state.answer = async () => { throw new Error("HOST_UNAVAILABLE") }
+  await assert.rejects(naming.name({ target: A, name: "three" }), rejects("UNAVAILABLE", NOT_CONNECTED))
+  state.answer = async payload => reply({ state: "claimed", agent: { agentId: A, hostId: own, host: "climate", name: payload.name }, confirmed: { hostLabel: "climate", names: [{ agentId: A, name: payload.name as string }] } })
+  assert.equal((await naming.name({ target: A, name: "four" })).name, "four")
+})
+
 test("a devbox resolves an unconfirmed name only through the laptop", async t => {
   const { state, calls, store, naming } = await setup(t, "devbox")
   await store.set(A, "scout")

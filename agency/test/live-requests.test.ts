@@ -2,10 +2,12 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { randomUUID } from "node:crypto"
 import { writeFile } from "node:fs/promises"
+import { hostname } from "node:os"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
-import { createNameStore } from "../src/names/store.js"
+import { ONLY_SELF } from "../src/names/naming.js"
+import { createNameStore, NAME_RULE } from "../src/names/store.js"
 import { PROTOCOL } from "../src/control/protocol.js"
 
 test("start, prompt and stop reply once their state is reached, and repeating them changes nothing", async t => {
@@ -142,4 +144,21 @@ test("agent rows carry names, and forget removes a name, including from an agent
   assert.deepEqual(await f.forget(c), { state: "forgotten", agentId: c })
   assert.equal((await store.list()).has(c), false)
   assert.equal((await f.failure(f.forget(randomUUID()))).code, "NOT_FOUND")
+})
+
+test("a standalone Handler names an agent, resolves the name, and refuses a taken name and another agent's caller", async t => {
+  const f = await liveHandlerFixture(t), a = (await f.start()).agentId, b = (await f.start()).agentId, host = hostname().split(".")[0]!
+  assert.deepEqual(await f.request({ op: "name", target: a, name: "hubble" }), { state: "named", agent: { agentId: a, hostId: f.paths.hostKey, host, name: "hubble" } })
+  const resolved = await f.request({ op: "resolve", target: "hubble" })
+  assert.equal(resolved.state === "resolved" && resolved.agent.agentId, a)
+  const taken = await f.failure(f.request({ op: "name", target: b, name: "hubble" }))
+  assert.deepEqual(taken, { code: "INVALID", message: "the name hubble is taken by agent " + a.slice(0, 8) + " on " + host })
+  assert.ok(!taken.message.includes("on laptop"))
+  assert.deepEqual(await f.failure(f.request({ op: "name", target: b, name: "x", callerAgentId: a })), { code: "INVALID", message: ONLY_SELF })
+  await f.request({ op: "name", target: a, name: "hubble2" })
+  assert.equal((await f.request({ op: "name", target: b, name: "hubble" })).state, "named")
+  assert.deepEqual(await f.failure(f.request({ op: "name", target: a, name: "Bad" })), { code: "INVALID", message: NAME_RULE })
+  await f.request({ op: "name", target: a, name: null })
+  assert.deepEqual(await f.failure(f.request({ op: "resolve", target: "hubble2" })), { code: "NOT_FOUND", message: "no agent is named hubble2" })
+  assert.equal((await f.agents()).find(row => row.agentId === b)?.name, "hubble")
 })

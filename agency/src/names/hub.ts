@@ -3,7 +3,7 @@ import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promise
 import { join } from "node:path"
 import type { RemoteHost } from "../hosts/remote-rosters.js"
 import { RequestError } from "../live/errors.js"
-import { isName, parseName, type ConfirmedNames, type NameStore } from "./store.js"
+import { BAD_TARGET, isName, parseName, type ConfirmedNames, type NameStore } from "./store.js"
 
 export type AgentAddress = { agentId: string; hostId: string; host: string; name: string | null }
 export type IndexAgent = { agentId: string; name: string | null; live: boolean }
@@ -166,7 +166,7 @@ export function createNameHub(input: { root: string; hostId: string; local: Name
         if (matches.length > 1) throw new RequestError("INVALID", "the name " + target + " is ambiguous: " + matches.map(describe).join(", "))
         return address(matches[0]!)
       }
-      if (!UUID.test(target)) throw new RequestError("INVALID", "an agent is a canonical UUID or a name")
+      if (!UUID.test(target)) throw new RequestError("INVALID", BAD_TARGET)
       for (const [hostId, cache] of caches) {
         if (hostId === input.hostId || !cache.supported) continue
         if (cache.agents.some(agent => agent.agentId === target) || cache.reserved.some(entry => entry.agentId === target))

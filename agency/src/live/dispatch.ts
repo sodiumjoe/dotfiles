@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto"
 import type { JsonObject } from "../agent/session-config.js"
+import type { Naming } from "../names/naming.js"
 import type { LiveCore } from "./core.js"
 import { RequestError } from "./errors.js"
 import { liveErrorReply, parseLiveRequest, REQUEST_PROTOCOL, type LiveReply, type LiveRequest, type LiveResult } from "./protocol.js"
 
-export async function dispatchLive(core: LiveCore, raw: unknown, delegate?: (request: Extract<LiveRequest, { op: "delegate" }>) => Promise<JsonObject>): Promise<LiveReply> {
+export async function dispatchLive(core: LiveCore, raw: unknown, delegate?: (request: Extract<LiveRequest, { op: "delegate" }>) => Promise<JsonObject>, naming?: Pick<Naming, "resolve" | "name">): Promise<LiveReply> {
   let request: LiveRequest
   try { request = parseLiveRequest(raw) }
   catch (error) {
@@ -12,6 +13,7 @@ export async function dispatchLive(core: LiveCore, raw: unknown, delegate?: (req
     core.failed("parse", undefined, error)
     return liveErrorReply({ requestId }, error)
   }
+  const names = (): Pick<Naming, "resolve" | "name"> => { if (!naming) throw new RequestError("UNAVAILABLE", "names are unavailable"); return naming }
   try {
     let result: LiveResult
     switch (request.op) {
@@ -28,6 +30,8 @@ export async function dispatchLive(core: LiveCore, raw: unknown, delegate?: (req
       case "models": result = await core.models(); break
       case "permissions": result = { state: "permissions", snapshot: await core.permissions.snapshot() }; break
       case "delegate": { if (!delegate) throw new RequestError("UNAVAILABLE", "delegation is unavailable"); result = { state: "delegate", value: await delegate(request) }; break }
+      case "resolve": result = { state: "resolved", agent: await names().resolve(request.target, "local") }; break
+      case "name": result = { state: "named", agent: await names().name({ target: request.target, name: request.name, ...(request.callerAgentId !== undefined ? { callerAgentId: request.callerAgentId } : {}) }) }; break
       case "decide": result = { state: "permission", receipt: await core.permissions.decide(randomUUID(), request.ref, request.optionId) }; break
     }
     return { protocol: REQUEST_PROTOCOL, requestId: request.requestId, ok: true, result }

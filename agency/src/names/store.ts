@@ -5,6 +5,7 @@ import { id } from "../config/validate.js"
 import { RequestError } from "../live/errors.js"
 
 export const NAME = /^[a-z][a-z0-9_-]{0,31}$/
+export const BAD_TARGET = "an agent is a canonical UUID or a name"
 export const NAME_RULE = "a name is a lowercase letter followed by up to 31 lowercase letters, digits, hyphens or underscores"
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const CONFIRMATION_LIMIT = 4096, LABEL_BYTES = 256
