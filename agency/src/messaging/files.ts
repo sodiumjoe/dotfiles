@@ -11,9 +11,9 @@ export type JsonFiles = {
   flushed(): Promise<void>
 }
 
-export function createJsonFiles(dir: string): JsonFiles {
+export function createJsonFiles(dir: string, options: { sweep?: boolean } = {}): JsonFiles {
   const queues = new Map<string, Promise<unknown>>()
-  const swept = readdir(dir).then(names => Promise.all(names.filter(name => name.startsWith(".") && name.endsWith(".tmp")).map(name => rm(join(dir, name), { force: true }))), () => []).then(() => undefined)
+  const swept = options.sweep === false ? Promise.resolve() : readdir(dir).then(names => Promise.all(names.filter(name => name.startsWith(".") && name.endsWith(".tmp")).map(name => rm(join(dir, name), { force: true }))), () => []).then(() => undefined)
   const file = (name: string): string => {
     if (!name || name.startsWith(".") || name.includes("/") || name.includes("\\") || name.includes("\0")) throw new Error("invalid file name")
     return join(dir, name + ".json")

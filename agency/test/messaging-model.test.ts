@@ -124,4 +124,7 @@ test("json files are written atomically and privately, unreadable files read as 
   assert.deepEqual(order, [1, 2])
   await second.remove("a")
   assert.equal(await second.read("a"), null)
+  await writeFile(join(dir, ".y.456.tmp"), "partial")
+  await createJsonFiles(dir, { sweep: false }).flushed()
+  assert.ok((await readdir(dir)).includes(".y.456.tmp"))
 })

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { randomUUID } from "node:crypto"
-import { mkdtemp, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { RETAIN_MS } from "../src/messaging/model.js"
@@ -95,7 +95,25 @@ test("markForgotten keeps each agent once and clearForgotten removes the handled
   await markForgotten(dir, b)
   await markForgotten(dir, a)
   const records = createRecords(dir)
-  assert.deepEqual(await records.forgotten(), [a, b])
+  assert.deepEqual(await records.forgotten(), [a, b].sort())
   await records.clearForgotten([a])
   assert.deepEqual(await createRecords(dir).forgotten(), [b])
+})
+
+test("a mark made while another agent is being cleared is kept", async () => {
+  const dir = await root(), a = randomUUID(), b = randomUUID()
+  await markForgotten(dir, a)
+  const records = createRecords(dir)
+  const listed = await records.forgotten()
+  await markForgotten(dir, b)
+  await records.clearForgotten(listed)
+  assert.deepEqual(await createRecords(dir).forgotten(), [b])
+})
+
+test("marking forgotten leaves a running store's temporary files alone", async () => {
+  const dir = await root(), base = join(dir, "messages")
+  await mkdir(base, { recursive: true })
+  await writeFile(join(base, ".host.x.tmp"), "{}")
+  await markForgotten(dir, randomUUID())
+  assert.ok((await readdir(base)).includes(".host.x.tmp"))
 })

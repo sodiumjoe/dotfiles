@@ -87,13 +87,11 @@ const stamps = (value: unknown): Record<string, string> => {
 }
 const expired = (stamp: string, now: number): boolean => { const time = Date.parse(stamp); return Number.isNaN(time) || now - time > RETAIN_MS }
 
-function readForgotten(value: unknown): string[] {
-  return object(value) && Array.isArray(value.agents) ? value.agents.filter((agent): agent is string => uuid(agent)) : []
-}
+const forgottenFiles = (root: string): JsonFiles => createJsonFiles(join(root, "messages", "forgotten"), { sweep: false })
 
 export function createRecords(root: string, now: () => number = Date.now): Records {
   const base = join(root, "messages")
-  const sent = createJsonFiles(join(base, "sent")), received = createJsonFiles(join(base, "received")), shared = createJsonFiles(base)
+  const sent = createJsonFiles(join(base, "sent")), received = createJsonFiles(join(base, "received")), shared = createJsonFiles(base), marks = forgottenFiles(root)
   const sentSet = recordSet(sent, isSent), receivedSet = recordSet(received, isReceived)
   const readTombstones = async (): Promise<Tombstones> => {
     const value = await shared.read<unknown>("tombstones")
@@ -123,11 +121,8 @@ export function createRecords(root: string, now: () => number = Date.now): Recor
       await shared.write("host", value)
       return value
     }),
-    forgotten: async () => readForgotten(await shared.read<unknown>("forgotten")),
-    clearForgotten: agentIds => shared.queued("forgotten", async () => {
-      const remaining = readForgotten(await shared.read<unknown>("forgotten")).filter(agent => !agentIds.includes(agent))
-      await shared.write("forgotten", { version: 1, agents: remaining })
-    }),
+    forgotten: async () => (await marks.names()).filter(uuid).sort(),
+    clearForgotten: async agentIds => { for (const agentId of agentIds) if (uuid(agentId)) await marks.remove(agentId) },
     prune: async () => {
       const time = now()
       await shared.queued("tombstones", async () => {
@@ -148,15 +143,11 @@ export function createRecords(root: string, now: () => number = Date.now): Recor
         if (record.state === "closed" && expired(record.activityAt, time)) await receivedSet.remove(record.messageId)
       }
     },
-    flushed: () => Promise.all([sent.flushed(), received.flushed(), shared.flushed()]).then(() => undefined),
+    flushed: () => Promise.all([sent.flushed(), received.flushed(), shared.flushed(), marks.flushed()]).then(() => undefined),
   }
 }
 
 export async function markForgotten(root: string, agentId: string): Promise<void> {
-  const shared = createJsonFiles(join(root, "messages"))
-  await shared.queued("forgotten", async () => {
-    const agents = readForgotten(await shared.read<unknown>("forgotten"))
-    if (!agents.includes(agentId)) agents.push(agentId)
-    await shared.write("forgotten", { version: 1, agents })
-  })
+  if (!UUID.test(agentId)) throw new Error("invalid agent ID")
+  await forgottenFiles(root).write(agentId, { version: 1 })
 }
