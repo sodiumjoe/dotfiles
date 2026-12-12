@@ -47,6 +47,11 @@ validators["agency/decide"] = function(result)
     assert(vim.tbl_contains({ "claimed", "applied", "withdrawn", "stale", "uncertain" }, result.receipt.state))
     return result
 end
+validators["agency/child_decide"] = function(result)
+    assert(type(result) == "table" and result.state == "decided" and type(result.optionId) == "string")
+    assert(vim.tbl_contains({ "applied", "elsewhere", "unknown" }, result.outcome))
+    return result
+end
 validators["agency/entry"] = function(result)
     assert(type(result) == "table" and result.state == "entry" and type(result.receipt) == "table" and type(result.enrollment) == "table")
     local receipt = result.receipt
@@ -92,7 +97,7 @@ function M.request(method, params, callback, opts)
             if err then
                 local agency = type(err.data) == "table" and err.data.agency
                 local code = type(agency) == "table" and type(agency.code) == "string" and agency.code or "UNAVAILABLE"
-                if code == "UNAVAILABLE" and (err.code == errors.TIMEOUT_ERROR or err.code == errors.TRANSPORT_ERROR) then callback(failure(code)); return end
+                if type(agency) ~= "table" and (err.code == errors.TIMEOUT_ERROR or err.code == errors.TRANSPORT_ERROR) then callback(failure(code)); return end
                 callback(failure(code, err.code == -32601 and "the running Agency Handler does not serve " .. method .. "; run :AgencyReload to update it" or err.message))
                 return
             end

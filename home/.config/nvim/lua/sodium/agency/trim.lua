@@ -292,6 +292,12 @@ function M.trim(manager, opts)
     end
     table.sort(points)
     local limit = idle and math.huge or bound(writer, bufnr)
+    for id, block in pairs(writer.tool_call_blocks) do
+        local row = type(id) == "string" and vim.startswith(id, "agency-child") and not finished(block.status) and writer:_get_block_start_row(id)
+        if row then
+            limit = math.min(limit, row)
+        end
+    end
     local usable = {}
     for _, row in ipairs(points) do
         if row > 1 and row < limit and vim.api.nvim_buf_get_lines(bufnr, row - 1, row, false)[1] == "" then

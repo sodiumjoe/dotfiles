@@ -118,6 +118,7 @@ local function write_replay(client, handlers, manager, session_id, batch, cut)
         require("sodium.agency.trim").mark_replay(manager, cut)
         apply(writer, writer.bufnr)
         require("sodium.agency.trim").trim(manager)
+        require("sodium.agency.child_permissions").render(manager)
     end
 end
 
@@ -257,6 +258,7 @@ local function apply_attachment(manager, info, response)
     if not ok then
         error(err)
     end
+    require("sodium.agency.child_permissions").render(manager)
 end
 
 local function separate_messages(manager)
@@ -507,6 +509,7 @@ local function session_state(manager, params)
     else
         manager.status_animation:stop()
     end
+    require("sodium.agency.child_permissions").render(manager)
 end
 
 function Client:__request_params(method, params, context)
@@ -761,7 +764,7 @@ function Client:stop_generation(id)
 end
 
 function Client:__handle_unknown_method(id, method, params)
-    if id ~= nil or method ~= "agency/session_state" and method ~= "agency/permission_withdrawn"
+    if id ~= nil or method ~= "agency/session_state" and method ~= "agency/permission_withdrawn" and method ~= "agency/child_permissions"
         or type(params) ~= "table" or type(params.sessionId) ~= "string" then
         return ACPClient.__handle_unknown_method(self, id, method, params)
     end
@@ -777,6 +780,8 @@ function Client:__handle_unknown_method(id, method, params)
         end
         if method == "agency/permission_withdrawn" then
             withdraw(manager, params)
+        elseif method == "agency/child_permissions" then
+            require("sodium.agency.child_permissions").apply(manager, params)
         else
             session_state(manager, params)
         end
@@ -821,6 +826,11 @@ end
 
 function Client:new(config, on_ready)
     return ACPClient.new(self, config, on_ready)
+end
+
+function Client:_connect()
+    self.capabilities._meta = vim.tbl_deep_extend("force", self.capabilities._meta or {}, { agency = { childPermissions = true } })
+    return ACPClient._connect(self)
 end
 
 function Client:request(method, params, callback)
