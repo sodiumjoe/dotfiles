@@ -13,7 +13,7 @@ import { createNameStore } from "../src/names/store.js"
 import { createLaptopNames, createNameSync, parseIndexAnswer } from "../src/names/index-read.js"
 
 const own = "f".repeat(64), beta = "b".repeat(64), gamma = "c".repeat(64), delta = "d".repeat(64), generation = "00000000-0000-4000-8000-0000000000ff"
-const b1 = "b1000000-0000-4000-8000-000000000001"
+const b1 = "b1000000-0000-4000-8000-000000000001", g1 = "c1000000-0000-4000-8000-000000000001"
 const row = (agentId: string): RosterRow => ({ agentId, backendId: "claude-agent-acp", cwd: "/work", createdAt: "2026-12-11T00:00:00.000Z", title: null, lastActivityAt: null, live: null })
 const host = (hostId: string, name: string, state: RemoteHost["state"] = "online", agents: RosterRow[] = []): RemoteHost =>
   ({ hostId, hostname: name + ".example", name, state, since: null, handlerGeneration: generation, agents, error: null })
@@ -47,9 +47,9 @@ test("parseIndexAnswer accepts a well-formed answer and rejects bad names, IDs a
 })
 
 test("the laptop reads each online host's index, sends its last confirmation, and records an older host as unsupported", async t => {
-  const hosts = [host(beta, "beta"), host(gamma, "gamma"), host(delta, "delta", "offline")]
-  const hub = await hubOn(t, () => hosts), calls: Array<[string, JsonObject]> = []
-  const sync = createNameSync({ hub, hosts: () => hosts, enrolled: async () => [beta, gamma, delta], request: async (hostId, payload) => {
+  const hosts = [host(beta, "beta"), host(gamma, "gamma", "online", [row(g1)]), host(delta, "delta", "offline")]
+  const hub = await hubOn(t, () => hosts), calls: Array<[string, JsonObject]> = [], events: Array<{ type: string } & Record<string, unknown>> = []
+  const sync = createNameSync({ hub, hosts: () => hosts, enrolled: async () => [beta, gamma, delta], log: event => { events.push(event) }, request: async (hostId, payload) => {
     calls.push([hostId, payload])
     if (hostId === gamma) throw new Error("UNSUPPORTED_CAPABILITY")
     return index([b1, "scout"])
@@ -58,6 +58,8 @@ test("the laptop reads each online host's index, sends its last confirmation, an
   await sync.settled()
   assert.equal(hub.names(beta).get(b1), "scout")
   assert.equal(hub.supports(gamma), false)
+  await assert.rejects(hub.resolve(g1), (error: unknown) => error instanceof RequestError && error.code === "UNAVAILABLE" && error.message === "host gamma runs an older build; update this devbox")
+  assert.deepEqual(events, [])
   assert.ok(!calls.some(([hostId]) => hostId === delta))
   sync.tick()
   await sync.settled()
