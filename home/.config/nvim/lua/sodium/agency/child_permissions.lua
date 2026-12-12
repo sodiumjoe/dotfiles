@@ -63,10 +63,11 @@ local function decide(manager, id, key, offer)
                     return
                 end
                 local status, line, retry = outcome(err, envelope, option_name(offer, option_id))
+                writer:update_tool_call_block({ tool_call_id = id, status = status, body = { line } })
                 if retry then
                     marks[key] = nil
+                    M.render(manager)
                 end
-                writer:update_tool_call_block({ tool_call_id = id, status = status, body = { line } })
             end, { timeout_ms = 15000 })
     end
 end

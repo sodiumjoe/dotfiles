@@ -219,41 +219,58 @@ describe("Agency child permission prompts", function()
             { result = { state = "decided", outcome = "elsewhere", optionId = "allow" }, status = "failed", line = WITHDRAWN },
             { error = { code = -32000, message = WITHDRAWN, data = { agency = { code = "INVALID", message = WITHDRAWN } } }, status = "failed", line = WITHDRAWN },
             { error = { code = -32000, message = "not your child", data = { agency = { code = "NOT_FOUND", message = "not your child" } } }, status = "failed", line = "not your child" },
-            { error = { code = -32000, message = "this devbox is not connected to the laptop", data = { agency = { code = "UNAVAILABLE" } } }, status = "failed", line = "not connected to the laptop" },
-            { result = { state = "decided", outcome = "unknown", optionId = "allow" }, status = "failed", line = UNKNOWN },
-            { error = { code = -32000, message = "box exploded", data = { agency = { code = "BOX_FAILED", message = "box exploded" } } }, status = "failed", line = UNKNOWN },
-            { error = { code = -32000, message = "child permissions are unavailable", data = { agency = { code = "UNAVAILABLE" } } }, status = "failed", line = UNKNOWN },
-            { error = { code = -32002, message = "agency/child_decide timed out" }, status = "failed", line = UNKNOWN },
+            { error = { code = -32000, message = "this devbox is not connected to the laptop", data = { agency = { code = "UNAVAILABLE" } } }, status = "failed", line = "not connected to the laptop", retry = true },
+            { result = { state = "decided", outcome = "unknown", optionId = "allow" }, status = "failed", line = UNKNOWN, retry = true },
+            { error = { code = -32000, message = "box exploded", data = { agency = { code = "BOX_FAILED", message = "box exploded" } } }, status = "failed", line = UNKNOWN, retry = true },
+            { error = { code = -32000, message = "child permissions are unavailable", data = { agency = { code = "UNAVAILABLE" } } }, status = "failed", line = UNKNOWN, retry = true },
+            { error = { code = -32002, message = "agency/child_decide timed out" }, status = "failed", line = UNKNOWN, retry = true },
         }
         for n, row in ipairs(rows) do
             push({ offer(n) })
             press("1")
-            local sent = decisions()
+            local sent, shown = decisions(), count(row.line)
             assert.are.equal(n, #sent)
             f.client:_handle_message({ id = sent[n].id, result = row.result, error = row.error })
             f.flush()
-            assert.are.equal(row.status, block(n).status, row.line)
-            assert.is_true(vim.tbl_contains(block(n).body, row.line), row.line)
+            if row.retry then
+                assert.are.equal(shown + 1, count(row.line), row.line)
+                assert.are.equal("pending", block(n).status, row.line)
+                assert.is_not_nil(f.manager.permission_manager.pending[id(n)], row.line)
+            else
+                assert.are.equal(row.status, block(n).status, row.line)
+                assert.is_true(vim.tbl_contains(block(n).body, row.line), row.line)
+                assert.is_nil(f.manager.permission_manager.pending[id(n)], row.line)
+            end
         end
         push({})
         for n, row in ipairs(rows) do
-            assert.are.equal(row.status, block(n).status)
-            assert.is_false(vim.tbl_contains(block(n).body, WITHDRAWN) and row.line ~= WITHDRAWN)
+            if not row.retry then
+                assert.are.equal(row.status, block(n).status)
+                assert.is_false(vim.tbl_contains(block(n).body, WITHDRAWN) and row.line ~= WITHDRAWN)
+            end
         end
     end)
 
-    it("makes a prompt whose decision had an unknown outcome answerable again on the next set", function()
+    it("makes a prompt whose decision had an unknown outcome answerable again at once", function()
         push({ offer(1) })
         press("1")
         f.client:_handle_message({ id = decisions()[1].id, result = { state = "decided", outcome = "unknown", optionId = "allow" } })
         f.flush()
-        assert.is_true(has(1, UNKNOWN))
-        assert.is_nil(f.manager.permission_manager.pending[id(1)])
-        push({ offer(1) })
+        assert.is_not_nil(find(UNKNOWN))
         assert.are.equal("pending", block(1).status)
         assert.is_not_nil(f.manager.permission_manager.pending[id(1)])
+        assert.are.equal(2, count("Run tests 1"))
+        local last
+        for index, line in ipairs(lines()) do
+            if line:find("Run tests 1", 1, true) then last = index end
+        end
+        assert.is_true(find(UNKNOWN) < last)
         press("1")
         assert.are.equal(2, #decisions())
+        f.client:_handle_message({ id = decisions()[2].id, result = { state = "decided", outcome = "applied", optionId = "allow" } })
+        f.flush()
+        assert.are.equal("completed", block(1).status)
+        assert.is_nil(f.manager.permission_manager.pending[id(1)])
     end)
 
     it("renders a line for prompts beyond the pushed set", function()
