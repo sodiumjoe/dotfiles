@@ -486,7 +486,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       observe()
       wake()
       const value = host(hostId)
-      if (value && pool(value)) void read(hostId).catch(() => undefined)
+      if (value?.state === "online" && pool(value)) void read(hostId).catch(() => undefined)
       for (const [boxId, views] of cache) if (boxId === hostId || views.some(view => view.parent.hostId === hostId)) queueApprovals(boxId)
       for (const [boxId, views] of cache) for (const view of views) if (view.parent.hostId === hostId) queueOutbox(boxId, view)
       for (const failure of [...failures]) if (failure.parent.hostId === hostId) queueFailure(failure)

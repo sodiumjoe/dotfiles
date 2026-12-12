@@ -11,7 +11,7 @@ import type { PermissionRef } from "../src/agent/permission-types.js"
 import type { OutboxEntry, ParentLink } from "../src/delegation/outbox.js"
 import { unwrapReply } from "../src/delegation/reply.js"
 import { createHostRouter } from "../src/hosts/router.js"
-import type { RemoteHost } from "../src/hosts/remote-rosters.js"
+import { createRemoteRosters, type RemoteHost } from "../src/hosts/remote-rosters.js"
 import type { ProviderId } from "../src/config/validate.js"
 import type { RosterRow } from "../src/live/roster.js"
 import { RequestError } from "../src/live/errors.js"
@@ -1044,6 +1044,29 @@ test("full state is pushed again when the parent host's Handler generation chang
   coordinator.changed(devbox)
   const again = await until(async () => pushes(sent)[2])
   assert.deepEqual(permissionIds(again), [agent(100)])
+})
+
+test("a parent host that drops and reconnects between reads and ticks gets full state again", { timeout: 5000 }, async t => {
+  const child = agent(118), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const { boxes, offers, coordinator, sent } = world(hosts)
+  let failing = false
+  const rosters = createRemoteRosters({ intervalMs: 10, waitMs: 20, backoffMs: 10, maxBackoffMs: 40, list: async () => [{ hostId: devbox, hostname: "climate.example" }],
+    wait: async () => { if (failing) throw new Error("BRIDGE_EOF"); await pause(5); return "r1" }, read: async () => ({ handlerGeneration: agent(96), agents: [] }),
+    onChange: hostId => { hosts[0] = { ...rosters.hosts()[0]!, name: "climate" }; coordinator.changed(hostId) } })
+  t.after(() => rosters.close())
+  await until(async () => hosts[0]!.handlerGeneration === agent(96) ? true : undefined)
+  boxes.set(boxId(1), [view(child, parentA)])
+  offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  coordinator.changed(boxId(1))
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  await pause(30)
+  const count = pushes(sent).length
+  failing = true
+  await until(async () => rosters.hosts()[0]?.state === "offline" ? true : undefined)
+  failing = false
+  const after = await until(async () => pushes(sent)[count])
+  assert.deepEqual(permissionIds(after), [agent(100)])
+  assert.ok(after.seq > before!.seq)
 })
 
 test("after the first read of a box every parent of its children gets a push, empty or not", { timeout: 5000 }, async () => {
