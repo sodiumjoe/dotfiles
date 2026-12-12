@@ -17,6 +17,7 @@ test("parseIndexAnswer accepts a well-formed answer and rejects bad names, IDs a
   bad(value => { first(value).agentId = "x" })
   bad(value => { first(value).live = "yes" })
   bad(value => { first(value).extra = 1 })
+  bad(value => { first(value).name = "x"; (value.agents as Array<Record<string, unknown>>)[1]!.agentId = first(value).agentId })
   bad(value => { delete value.handlerGeneration })
   bad(value => { value.state = "agents" })
 })

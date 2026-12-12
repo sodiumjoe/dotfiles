@@ -34,9 +34,11 @@ export function parseIndexAnswer(value: JsonObject): IndexAnswer {
   const record = exact(value, ["state", "handlerGeneration", "agents"])
   if (record.state !== "index" || typeof record.handlerGeneration !== "string" || !UUID.test(record.handlerGeneration)) return invalid()
   if (!Array.isArray(record.agents) || record.agents.length > AGENT_LIMIT) return invalid()
+  const seen = new Set<string>()
   const agents = record.agents.map(entry => {
     const item = exact(entry, ["agentId", "name", "live"])
-    if (typeof item.agentId !== "string" || !UUID.test(item.agentId) || (item.name !== null && !isName(item.name)) || typeof item.live !== "boolean") return invalid()
+    if (typeof item.agentId !== "string" || !UUID.test(item.agentId) || (item.name !== null && !isName(item.name)) || typeof item.live !== "boolean" || seen.has(item.agentId)) return invalid()
+    seen.add(item.agentId)
     return { agentId: item.agentId, name: item.name as string | null, live: item.live }
   })
   return { handlerGeneration: record.handlerGeneration, agents }
