@@ -44,6 +44,8 @@ import { createOutboxStore, type ParentLink } from "../delegation/outbox.js"
 import type { PermissionRef } from "../agent/permission-types.js"
 import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
+import { NAME_OPS, answerIndex } from "../names/index-read.js"
+import { createNameStore } from "../names/store.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
 import { DEFAULT_ROOTS } from "../delegation/checkout.js"
 import { acceptUpward, createCoordinator, parentActivity, type Coordinator, type DelegateRequest } from "../delegation/coordinator.js"
@@ -242,12 +244,12 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     recordStop = () => { if (stopped) return; stopped = true; events.appendSync({ type: "handler_stopped", generation: options.generation }); if (!superseded) markCleanShutdownSync(root) }
     recordFailure = error => events.appendSync({ type: "handler_failed", generation: options.generation, message: String(error).slice(0, 512) })
     const launchContext = { paths: options.paths, adapter: options.adapter, state, shutdownPending: () => termination || shutdown?.pending !== undefined || shutdown?.accepted !== undefined }
-    const agentIndex = createAgentIndex(root)
+    const agentIndex = createAgentIndex(root), names = createNameStore(root)
     const migrate = () => migrateIndex({ root, index: agentIndex, homes: defaultHomes(), events }).catch(error => events.append({ type: "index_migration_failed", message: String(error).slice(0, 512) }))
     if (await agentIndex.migrated()) void migrate()
     else await migrate()
     checkStartup()
-    core = createLiveCore({ context: launchContext, contracts: options.launchContracts ?? productionLaunchContracts(), index: agentIndex, homes: defaultHomes(), events }, { ...options.liveDependencies, ...(options.warmModels ? { warmModels: true } : {}) })
+    core = createLiveCore({ context: launchContext, contracts: options.launchContracts ?? productionLaunchContracts(), index: agentIndex, names, homes: defaultHomes(), events }, { ...options.liveDependencies, ...(options.warmModels ? { warmModels: true } : {}) })
     await core.initialize()
     await core.loadHandoff()
     checkStartup()
@@ -274,6 +276,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)
       if (DELEGATION_OPS.includes(String(value.op))) return delegationReply(String(value.op), value, servedBox, servedCore, offers)
+      if (NAME_OPS.includes(String(value.op))) return answerIndex(value, { handlerGeneration: options.generation, index: agentIndex, store: names, live: () => servedCore.liveAgents().map(agent => agent.agentId) })
       if (!["excerpt", "permissions", "decide"].includes(String(value.op))) bridgeError("UNSUPPORTED_CAPABILITY")
       return dispatchRequest({ ...value, protocol: REQUEST_PROTOCOL, requestId: randomUUID() })
     })

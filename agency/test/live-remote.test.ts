@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto"
 import { liveHandlerFixture } from "./live-support.js"
 import { connectBridge } from "../src/bridge/ssh.js"
 import { connectHandlerBridge } from "../src/bridge/handler-client.js"
+import { createNameStore } from "../src/names/store.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
@@ -111,5 +112,25 @@ test("the runtime bridge forwards delegate requests", { timeout: 60000 }, async 
   assert.deepEqual(result, { state: "delegate", value: { state: "children", children: [] } })
   assert.equal(seen.length, 1)
   assert.equal((seen[0] as { op: string }).op, "list")
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("a remote answers the index read with indexed, named and live agents and keeps the laptop's confirmation", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t), a = (await f.start()).agentId, b = (await f.start()).agentId
+  await f.prompt(b, "hello")
+  await f.stop(b)
+  const c = randomUUID(), store = createNameStore(f.paths.persistentRoot)
+  await store.set(a, "scout")
+  await store.set(c, "ghost")
+  const confirmed = { hostLabel: "climate", names: [{ agentId: a, name: "scout" }] }
+  const reply = await transport.request("live-request", { op: "index", confirmed }) as { ok: boolean; result: { state: string; agents: unknown[] } }
+  assert.ok(reply.ok)
+  assert.equal(reply.result.state, "index")
+  const expected = [{ agentId: a, name: "scout", live: true }, { agentId: b, name: null, live: false }, { agentId: c, name: "ghost", live: false }].sort((x, y) => x.agentId < y.agentId ? -1 : 1)
+  assert.deepEqual(reply.result.agents, expected)
+  assert.deepEqual(await store.confirmed(), confirmed)
+  const bad = await transport.request("live-request", { op: "index", confirmed: { hostLabel: 5, names: [] } }) as { ok: boolean; error: { code: string } }
+  assert.equal(bad.ok, false)
+  assert.equal(bad.error.code, "INVALID")
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

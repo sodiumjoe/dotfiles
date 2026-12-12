@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { createPermissionBroker, type PermissionClient } from "../acp/permissions.js"
 import { withNativeSession, withoutAgencyMetadata, type ProviderSession } from "../agent/acp.js"
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
+import type { NameStore } from "../names/store.js"
 import { readBackendConfig } from "../agent/backend-config.js"
 import { backendChoice } from "../agent/backend-selection.js"
 import type { LaunchContract } from "../agent/contracts.js"
@@ -26,14 +27,14 @@ import { RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import { parseHandoffAgent, readHandoff, removeHandoff, staleness, writeHandoff, type HandoffAgent } from "./handoff.js"
 import { launchAgent, type LaunchHooks, type LaunchRequest } from "./launch.js"
 import { createModelCache, type ModelListing, type ModelSource } from "./models.js"
-import { createRoster, currentSettings, liveRow, liveRows, type RosterRow, type FirstPrompt, type Transcript } from "./roster.js"
+import { createRoster, currentSettings, liveRow, liveRows, withNames, type RosterRow, type FirstPrompt, type Transcript } from "./roster.js"
 import { createLiveTable, type LiveAgent } from "./state.js"
 import { stopAgent } from "./stop.js"
 
 export type StartRequest = { agentId: string; backendId?: ProviderId; cwd: string; settings?: RequestedSettings; model?: string; mode?: string; environment: LaunchEnvironment; nativeParams?: JsonObject }
 export type PromptResult = { state: "prompt"; agentId: string; submissionId: string; stopReason: StopReason; text: string }
 export type LiveObservation = ConversationObservation & { native: ProviderSession; backendId: ProviderId }
-export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; homes: SessionHomes; events?: EventLog }
+export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; homes: SessionHomes; events?: EventLog }
 export type HandoffStatus = { fromGeneration: string; agents: string[]; pending: string[]; failed: Array<{ agentId: string } & RequestFailure> }
 export type LiveCoreDependencies = { processFactory?: typeof createAgentProcess; modelSource?: ModelSource; warmModels?: boolean }
 export type LiveCore = {
@@ -52,6 +53,7 @@ export type LiveCore = {
   agents(): Promise<RosterRow[]>
   liveRows(): RosterRow[]
   indexed(agentId: string): Promise<boolean>
+  known(agentId: string): Promise<boolean>
   changed(after: string | null, waitMs: number): Promise<string>
   excerpt(agentId: string, turns: number): Promise<ConversationExcerpt>
   transcript(agentId: string): Promise<Transcript>
@@ -346,15 +348,18 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     forget(agentId) {
       return exclusive(id(agentId), async () => {
         if (table.get(agentId)) throw new RequestError("INVALID", "agent " + agentId + " is live; stop it before forgetting it")
-        if (!await roster.entry(agentId)) throw missing(agentId)
+        const named = (await input.names.list()).has(agentId)
+        if (!await roster.entry(agentId) && !named) throw missing(agentId)
         await input.index.remove(agentId)
+        if (named) await input.names.set(agentId, null)
         events?.append({ type: "agent_forgotten", agentId })
         return { state: "forgotten" as const, agentId }
       })
     },
-    agents: () => roster.rows(table),
+    async agents() { return withNames(await roster.rows(table), await input.names.list()) },
     liveRows: () => liveRows(table),
     indexed: agentId => input.index.has(agentId),
+    async known(agentId) { return table.get(agentId) !== undefined || await input.index.has(agentId) || (await input.names.list()).has(agentId) },
     async changed(after, waitMs) {
       const prefix = generation + ":", known = after?.startsWith(prefix) ? Number(after.slice(prefix.length)) : null
       return prefix + await table.changed(known !== null && Number.isSafeInteger(known) ? known : null, waitMs)

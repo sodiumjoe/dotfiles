@@ -37,6 +37,10 @@ export function parseRosterRow(raw: unknown): RosterRow {
   return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors), promptEditors: count(live.promptEditors) } }
 }
 
+export function withNames(rows: RosterRow[], names: ReadonlyMap<string, string>): RosterRow[] {
+  return rows.map(row => ({ ...row, name: names.get(row.agentId) ?? null }))
+}
+
 export function liveRows(table: LiveTable): RosterRow[] { return table.all().map(agent => liveRow(table, agent)).sort(order) }
 const order = (a: RosterRow, b: RosterRow): number => (b.lastActivityAt ?? "").localeCompare(a.lastActivityAt ?? "") || b.createdAt.localeCompare(a.createdAt) || a.agentId.localeCompare(b.agentId)
 

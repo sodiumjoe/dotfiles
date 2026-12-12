@@ -5,6 +5,7 @@ import { writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
+import { createNameStore } from "../src/names/store.js"
 import { PROTOCOL } from "../src/control/protocol.js"
 
 test("start, prompt and stop reply once their state is reached, and repeating them changes nothing", async t => {
@@ -123,4 +124,22 @@ test("an adapter at the wrong version fails a start naming both versions", async
   const failure = await f.failure(f.start())
   assert.match(failure.message, /9\.9\.9/)
   assert.match(failure.message, /1\.0\.0/)
+})
+
+test("agent rows carry names, and forget removes a name, including from an agent that only has a name", async t => {
+  const f = await liveHandlerFixture(t), a = (await f.start()).agentId, b = (await f.start()).agentId
+  await f.prompt(a, "hello")
+  const store = createNameStore(f.paths.persistentRoot)
+  await store.set(a, "scout")
+  const rows = await f.agents()
+  assert.equal(rows.find(row => row.agentId === a)?.name, "scout")
+  assert.equal(rows.find(row => row.agentId === b)?.name, null)
+  await f.stop(a)
+  assert.deepEqual(await f.forget(a), { state: "forgotten", agentId: a })
+  assert.equal((await store.list()).has(a), false)
+  const c = randomUUID()
+  await store.set(c, "ghost")
+  assert.deepEqual(await f.forget(c), { state: "forgotten", agentId: c })
+  assert.equal((await store.list()).has(c), false)
+  assert.equal((await f.failure(f.forget(randomUUID()))).code, "NOT_FOUND")
 })
