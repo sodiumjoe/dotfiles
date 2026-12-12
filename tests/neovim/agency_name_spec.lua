@@ -72,6 +72,12 @@ describe("Agency name", function()
         assert.are.same({ { message = "Agency: the name hubble is taken by agent 1a2b3c4d on laptop", level = vim.log.levels.ERROR } }, notices)
     end)
 
+    it("tells the user to reload when the Handler predates names", function()
+        Name.run({ name = "hubble" })
+        reply({ error = { code = -32601, message = "Method not found" } })
+        assert.are.same({ { message = "Agency: the running Agency Handler does not serve agency/name; run :AgencyReload to update it", level = vim.log.levels.ERROR } }, notices)
+    end)
+
     it("waits 15 seconds for the Handler", function()
         local Roster = require("sodium.agency.roster")
         local request, seen = Roster.request, nil
