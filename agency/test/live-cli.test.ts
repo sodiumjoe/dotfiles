@@ -167,7 +167,7 @@ test("agy send, reply and messages work inside an Agency agent on one Handler", 
   const f = await liveHandlerFixture(t), run = cli(f), a = (await f.start()).agentId, b = (await f.start()).agentId
   const users = async (agentId: string): Promise<string[]> => ((await f.excerpt(agentId, 8)) as { turns: Array<{ role: string; text: string }> }).turns.filter(turn => turn.role === "user").map(turn => turn.text)
   process.env.AGENCY_AGENT_ID = a
-  const sent = await run(["send", b], "hi")
+  const sent = await run(["send", b], "held")
   assert.equal(sent.code, 0)
   assert.equal(sent.reply.result.state, "accepted")
   const { messageId, to } = sent.reply.result as { messageId: string; to: { agentId: string; host: string } }
@@ -182,6 +182,7 @@ test("agy send, reply and messages work inside an Agency agent on one Handler", 
   assert.equal(replied.code, 0)
   assert.deepEqual([replied.reply.result.state, replied.reply.result.reply, replied.reply.result.final], ["replied", 1, true])
   await until(async () => (await users(a)).some(text => text.startsWith("[Agency message " + id8 + " · final reply 1 · from " + b.slice(0, 8) + " · " + to.host + "]")) ? true : undefined, 15000)
+  await f.releasePrompts()
   await until(async () => (await f.agents()).every(row => row.live?.activity === "idle") ? true : undefined, 15000)
   delete process.env.AGENCY_AGENT_ID
   const outside = await run(["send", b], "hi")

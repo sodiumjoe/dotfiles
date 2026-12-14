@@ -57,7 +57,8 @@ test("a stored request is delivered as one labelled prompt to an idle agent, and
   assert.deepEqual(await users(agent.agentId), [{ role: "user", text: prompt }])
   const queues = createQueues(f.paths.persistentRoot), records = createRecords(f.paths.persistentRoot)
   assert.deepEqual(await queues.inbox.list(agent.agentId), [])
-  assert.equal((await records.received.get(item.key.messageId))?.state, "working")
+  await until(async () => (await records.received.get(item.key.messageId))?.state === "closed" ? true : undefined, 15000)
+  assert.equal((await records.received.get(item.key.messageId))?.closedReason, "replied")
   await f.verifyZeroSurvivors()
 })
 

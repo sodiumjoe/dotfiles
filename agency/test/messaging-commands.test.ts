@@ -150,6 +150,39 @@ test("a send whose attempt outlasts the deadline answers pending, and the item s
   assert.deepEqual([notice!.item.key.messageId, notice!.item.status, notice!.item.final, notice!.item.text], [late.messageId, "failed", true, unknownAgent(w.B, "laptop")])
 })
 
+test("a send the sender closes while its first attempt is late drops the request instead of keeping it pending", async t => {
+  const w = await unit(t, { deadlineMs: 50 })
+  let fail!: (error: unknown) => void
+  w.state.attempt = () => new Promise((_resolve, reject) => { fail = reject })
+  const lost = await w.commands.send(w.A, "b", "lost")
+  assert.equal(lost.state, "pending")
+  assert.deepEqual(await w.commands.close(w.A, lost.messageId), { state: "closed", messageId: lost.messageId })
+  assert.deepEqual((await w.queues.outbox.list()).map(item => item.key.kind), ["request", "close"])
+  fail(new RequestError("UNAVAILABLE", unreachable("laptop")))
+  await until(async () => (await w.queues.outbox.list()).every(item => item.key.kind !== "request") ? true : undefined)
+  assert.equal(await w.records.sent.get(lost.messageId), null)
+  await w.exchange.moveLocal()
+  assert.deepEqual(await w.queues.outbox.list(), [])
+  assert.deepEqual(await w.queues.inbox.list(w.B), [])
+  assert.equal(await w.records.received.get(lost.messageId), null)
+  assert.equal(await w.records.tombstones.has("received", lost.messageId), true)
+
+  let answer!: (result: "pending") => void
+  w.state.attempt = () => new Promise(resolve => { answer = resolve })
+  const unknown = await w.commands.send(w.A, "b", "unknown")
+  assert.equal(unknown.state, "pending")
+  await w.commands.close(w.A, unknown.messageId)
+  answer("pending")
+  await until(async () => (await w.queues.outbox.list()).every(item => item.key.kind !== "request") ? true : undefined)
+})
+
+test("a send whose deadline passed before anything was written is refused as unavailable", async t => {
+  const w = await unit(t, { deadlineMs: 20, ready: () => delay(60) })
+  await assert.rejects(w.commands.send(w.A, "far", "hi"), { code: "UNAVAILABLE", message: unreachable("beta") })
+  await w.nothingSent()
+  assert.deepEqual(w.attempts, [])
+})
+
 test("a send to an agent on this host does not wait for readiness", async t => {
   const w = await unit(t, { ready: () => new Promise(() => undefined) })
   assert.equal((await w.commands.send(w.A, "b", "hi")).state, "accepted")

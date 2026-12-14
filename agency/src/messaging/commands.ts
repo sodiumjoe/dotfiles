@@ -5,7 +5,7 @@ import type { LiveCore } from "../live/core.js"
 import { RequestError } from "../live/errors.js"
 import type { AgentAddress } from "../names/hub.js"
 import type { Exchange, StoreResult } from "./exchange.js"
-import { CHILDREN_REFUSED, EMPTY_TEXT, ENCODED_TOO_LARGE, HOP_LIMIT, HOP_LIMIT_REACHED, ITEM_BYTES, MESSAGE_TEXT_BYTES, ONLY_SENDER_CLOSES, OUTSIDE_AGENT, SELF_MESSAGE, SEND_DEADLINE_MS, SENDER_CLOSED, TEXT_TOO_LARGE, alreadyClosed, ambiguousRef, cutReply, encodedBytes, newNonce, notReceived, notSent, senderGone, unknownAgent, type MessageItem } from "./model.js"
+import { CHILDREN_REFUSED, EMPTY_TEXT, ENCODED_TOO_LARGE, HOP_LIMIT, HOP_LIMIT_REACHED, ITEM_BYTES, MESSAGE_TEXT_BYTES, ONLY_SENDER_CLOSES, OUTSIDE_AGENT, SELF_MESSAGE, SEND_DEADLINE_MS, SENDER_CLOSED, TEXT_TOO_LARGE, alreadyClosed, ambiguousRef, cutReply, encodedBytes, newNonce, notReceived, notSent, senderGone, unknownAgent, unreachable, type MessageItem } from "./model.js"
 import type { Queues } from "./queues.js"
 import type { ReceivedRecord, Records, SentRecord } from "./records.js"
 
@@ -74,10 +74,11 @@ export function createMessageCommands(input: MessageCommandsInput): MessageComma
       let result: StoreResult | "pending"
       try { result = await input.attempt(value, to) } catch (error) {
         settled = true
-        if (late) return "pending"
+        if (late && !await records.tombstones.has("sent", value.key.messageId)) return "pending"
         throw error
       }
       settled = true
+      if (late && result === "pending" && await records.tombstones.has("sent", value.key.messageId)) throw new RequestError("INVALID", SENDER_CLOSED)
       if (!late && result !== "pending" && result.state === "gone") throw new RequestError("NOT_FOUND", result.reason ?? unknownAgent(to.agentId, to.host))
       return result
     }
@@ -111,6 +112,7 @@ export function createMessageCommands(input: MessageCommandsInput): MessageComma
       if (to.hostId === hostId && await child(to.agentId)) throw invalid(CHILDREN_REFUSED)
       const hop = await input.hopOf(callerAgentId)
       if (hop > HOP_LIMIT) throw invalid(HOP_LIMIT_REACHED)
+      if (performance.now() - started >= deadlineMs) throw new RequestError("UNAVAILABLE", unreachable(to.host))
       const messageId = randomUUID(), at = stamp()
       const item: Omit<MessageItem, "seq" | "createdAt"> = { key: { senderHostId: hostId, senderAgentId: callerAgentId, messageId, kind: "request", n: 0 }, receiver: { hostId: to.hostId, agentId: to.agentId }, hop, nonce: newNonce(text), text, final: false, status: "reply", stopReason: null, dropped: 0, count: 0 }
       if (encodedBytes({ ...item, seq: PROBE_SEQ, createdAt: at }) > ITEM_BYTES) throw invalid(ENCODED_TOO_LARGE)

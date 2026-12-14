@@ -10,6 +10,7 @@ import type { NameStore } from "../names/store.js"
 import { createMessageCommands, type MessageCommands } from "./commands.js"
 import { createDelivery } from "./delivery.js"
 import { createExchange, type Exchange } from "./exchange.js"
+import { createHandling } from "./handling.js"
 import { unreachable, type FromLabel } from "./model.js"
 import { answerMessageOp } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
@@ -49,16 +50,22 @@ export function createMessaging(input: MessagingInput): Messaging {
     changed: () => core.touch(),
     ...(log ? { log } : {}),
   })
+  const handling = createHandling({ core, records, exchange, now, ...(log ? { log } : {}) })
   const commands = createMessageCommands({
     hostId: input.hostId, core, records, queues, exchange, outboxes: input.outboxes, now,
     resolve: (target, scope) => input.resolve(target, scope),
-    hopOf: async () => 0,
+    hopOf: agentId => handling.hopOf(agentId),
     attempt: async (item, to) => {
       if (to.hostId !== input.hostId) throw new RequestError("UNAVAILABLE", unreachable(to.host))
       return exchange.store(item, await label(item.key.senderAgentId))
     },
   })
-  const delivery = createDelivery({ core, records, queues, exchange, now, environment: () => input.environment(), stopping: () => input.stopping(), ...(log ? { log } : {}) })
+  const delivery = createDelivery({
+    core, records, queues, exchange, now, environment: () => input.environment(), stopping: () => input.stopping(),
+    beforeSubmit: (agent, entry) => { handling.attach(agent); handling.expect(agent.agentId, entry.submissionId, entry) },
+    held: agentId => handling.held(agentId),
+    ...(log ? { log } : {}),
+  })
   const step = async (restores: boolean): Promise<void> => {
     try { await exchange.moveLocal() } catch (error) { log?.({ type: "message_move_failed", message: errorText(error) }) }
     await delivery.run({ restores })
@@ -74,17 +81,20 @@ export function createMessaging(input: MessagingInput): Messaging {
     watch() {
       let watching = true
       void (async () => {
+        try { await handling.startup() } catch (error) { log?.({ type: "message_handling_failed", message: errorText(error) }) }
         await delivery.start()
         let after: string | null = null
         while (watching) {
+          handling.scan()
           after = await core.changed(after, WAIT_MS).catch(() => null)
           if (watching) await step(false)
         }
       })()
-      return () => { watching = false }
+      return () => { watching = false; handling.close() }
     },
     tick() { void step(true) },
     async flushed() {
+      await handling.flushed()
       await delivery.idle()
       await exchange.flushed()
       await records.flushed()

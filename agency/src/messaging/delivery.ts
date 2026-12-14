@@ -16,6 +16,7 @@ export type DeliveryInput = {
   environment(): LaunchEnvironment
   stopping(): boolean
   beforeSubmit?(agent: LiveAgent, entry: InboxEntry): void
+  held?(agentId: string): Promise<boolean>
   delivered?(agentId: string, entry: InboxEntry): void
   now?(): number
   log?(event: { type: string } & Record<string, unknown>): void
@@ -120,7 +121,7 @@ export function createDelivery(input: DeliveryInput): Delivery {
   function submit(agentId: string, entry: InboxEntry, text: string): Promise<Attempt> {
     return core.delivering(agentId, async (): Promise<Attempt> => {
       const agent = liveAgent(agentId)
-      if (input.stopping() || !agent || agent.phase !== "ready" || !idleNow(agentId)) return "held"
+      if (input.stopping() || !agent || agent.phase !== "ready" || !idleNow(agentId) || await input.held?.(agentId)) return "held"
       const saved = await queues.inbox.update(agentId, entry.item.key, value => { value.state = "submitting"; value.generation = agent.tuple.providerGeneration })
       if (!saved) return "gone"
       try {
