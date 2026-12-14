@@ -96,19 +96,21 @@ export function createExchange(input: ExchangeInput): Exchange {
     const sent = await records.sent.get(key.messageId)
     if (sent && (sent.senderAgentId !== sender || sent.to.agentId !== item.receiver.agentId || sent.to.hostId !== item.receiver.hostId)) return invalid()
     if (!sent && !await input.known(sender)) return { state: "gone", reason: unknownAgent(sender, await input.hostLabel()) }
-    if (sent?.state === "closed") return drop(item)
+    if (!sent) {
+      input.log?.({ type: "message_reply_dropped", ...describe(key), sourceHostId: itemSource(item), reason: "no sent record" })
+      return remember(item, "dropped")
+    }
+    if (sent.state === "closed") return drop(item)
     const closes = key.kind === "reply" && item.final
     await queues.inbox.add(sender, item, from)
-    if (sent) {
-      const at = stamp()
-      await records.sent.update(key.messageId, value => {
-        value.activityAt = at
-        if (key.kind === "approval") { value.approvalAt = at; return }
-        value.replies = Math.max(value.replies, key.n)
-        value.approvalAt = null
-        if (closes) { value.state = "closed"; value.outcome = item.status === "reply" ? "replied" : "failed" }
-      })
-    }
+    const at = stamp()
+    await records.sent.update(key.messageId, value => {
+      value.activityAt = at
+      if (key.kind === "approval") { value.approvalAt = at; return }
+      value.replies = Math.max(value.replies, key.n)
+      value.approvalAt = null
+      if (closes) { value.state = "closed"; value.outcome = item.status === "reply" ? "replied" : "failed" }
+    })
     if (closes) await records.tombstones.add("sent", key.messageId)
     return remember(item, "stored")
   }

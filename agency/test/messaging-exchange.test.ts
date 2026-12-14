@@ -167,6 +167,16 @@ test("a reply to a stopped sender that was never indexed is stored because it ha
   assert.deepEqual((await w.queues.inbox.list(sender)).map(entry => entry.item.key), [item.key])
 })
 
+test("a reply for a known sender with no sent record and no tombstone is dropped and logged", async () => {
+  const w = await world(), sender = randomUUID(), replier = randomUUID()
+  w.live.add(sender)
+  const item = replyItem({ sender: { agentId: sender }, receiver: { agentId: replier } })
+  assert.deepEqual(await w.exchange.store(item, SCOUT), { state: "dropped", reason: null })
+  assert.deepEqual(await w.queues.inbox.list(sender), [])
+  assert.deepEqual(w.events.filter(event => event.type === "message_reply_dropped").map(event => [event.messageId, event.kind, event.n]), [[item.key.messageId, "reply", item.key.n]])
+  assert.equal(await w.queues.seen.has(beta, item.key), true)
+})
+
 test("a final reply whose inbox write fails is stored on the retry instead of dropped", async () => {
   const w = await world(), sender = randomUUID(), replier = randomUUID()
   const record = sentRecord({ senderAgentId: sender, to: { agentId: replier, hostId: beta, host: "beta", name: null }, state: "accepted" })
