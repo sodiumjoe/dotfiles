@@ -17,7 +17,7 @@ import {
 } from "@raycast/utils";
 import { useEffect, useMemo } from "react";
 import rawCommands from "../commands.json";
-import { closeTab, focusTab, listTabs } from "./chrome";
+import { closeTab, focusTab, focusWindow, listChrome } from "./chrome";
 import { parseCommands } from "./commands";
 import { buildItems, groupSections, type LauncherItem } from "./items";
 
@@ -30,6 +30,7 @@ const { commands, errors: commandErrors } = parseCommands(rawCommands);
 function icon(item: LauncherItem): Image.ImageLike {
   if (item.kind === "app") return { fileIcon: item.app.path };
   if (item.kind === "tab") return CHROME_ICON;
+  if (item.kind === "window") return Icon.AppWindow;
   return Icon.Terminal;
 }
 
@@ -45,10 +46,10 @@ export default function Command() {
   const { data: apps, isLoading: appsLoading } =
     useCachedPromise(getApplications);
   const {
-    data: tabs,
+    data: chrome,
     isLoading: tabsLoading,
     revalidate: revalidateTabs,
-  } = useCachedPromise(listTabs, [], {
+  } = useCachedPromise(listChrome, [], {
     keepPreviousData: true,
     onError: (error) => {
       showFailureToast(error, { title: "Couldn't read Chrome tabs" });
@@ -66,14 +67,44 @@ export default function Command() {
   }, []);
 
   const items = useMemo(
-    () => buildItems(apps ?? [], tabs ?? [], commands),
-    [apps, tabs],
+    () =>
+      buildItems({
+        apps: apps ?? [],
+        tabs: chrome?.tabs ?? [],
+        windows: chrome?.windows ?? [],
+        commands,
+      }),
+    [apps, chrome],
   );
   const { data: ranked, visitItem } = useFrecencySorting(items, {
     key: (item) => item.id,
   });
 
   function actions(item: LauncherItem) {
+    if (item.kind === "window") {
+      return (
+        <ActionPanel>
+          <Action
+            title="Switch to Window"
+            icon={Icon.AppWindow}
+            onAction={() =>
+              attempt(`Couldn't switch to ${item.window.name}`, async () => {
+                if ((await focusWindow(item.window)) === "missing") {
+                  await showToast({
+                    style: Toast.Style.Failure,
+                    title: `${item.window.name} is no longer open`,
+                  });
+                  revalidateTabs();
+                  return;
+                }
+                await visitItem(item);
+                await closeMainWindow();
+              })
+            }
+          />
+        </ActionPanel>
+      );
+    }
     if (item.kind === "app") {
       return (
         <ActionPanel>

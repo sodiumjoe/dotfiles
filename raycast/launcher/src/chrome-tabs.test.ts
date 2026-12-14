@@ -1,9 +1,10 @@
 import { expect, test } from "vitest";
-import { collectTabs, pickFocusTarget } from "../assets/chrome-tabs.js";
+import { collectTabs, collectWindows, pickFocusTarget, pickWindow } from "../assets/chrome-tabs.js";
 
 const snapshot = {
   windowIds: ["1", "2"],
   modes: ["normal", "incognito"],
+  givenNames: ["[CLIMATE]", "[SECRET]"],
   tabIds: [["11", "12"], ["21"]],
   titles: [["A", "B"], ["Secret"]],
   urls: [["https://a.com/", "https://b.com/"], ["https://secret.com/"]],
@@ -34,3 +35,24 @@ test("does not focus a reused tab id on a different site", () =>
 
 test("returns null when nothing matches", () =>
   expect(pickFocusTarget({ windowId: "7", tabId: "77", url: "https://none.com/" }, windows)).toBeNull());
+
+test("lists named normal windows with their tab counts", () =>
+  expect(collectWindows({ ...snapshot, windowIds: ["1", "2", "3"], modes: ["normal", "incognito", "normal"], givenNames: ["[CLIMATE]", "[SECRET]", ""], tabIds: [["11", "12"], ["21"], ["31"]], titles: [["A", "B"], ["S"], ["C"]], urls: [["a", "b"], ["s"], ["c"]] })).toEqual([
+    { windowId: "1", name: "[CLIMATE]", tabCount: 2 },
+  ]));
+
+test("lists no windows when the window lists differ in length", () =>
+  expect(collectWindows({ ...snapshot, givenNames: ["[CLIMATE]"] })).toEqual([]));
+
+const named = [
+  { id: "1", name: "[CLIMATE]" },
+  { id: "2", name: "[PERF]" },
+];
+
+test("picks the window with the same id and name", () => expect(pickWindow({ windowId: "2", name: "[PERF]" }, named)).toBe("2"));
+
+test("picks the window with the same name when the id changed", () =>
+  expect(pickWindow({ windowId: "9", name: "[CLIMATE]" }, named)).toBe("1"));
+
+test("does not pick a reused id with a different name", () =>
+  expect(pickWindow({ windowId: "2", name: "[GONE]" }, named)).toBeNull());

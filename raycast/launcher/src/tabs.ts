@@ -5,6 +5,8 @@ export type Tab = {
   url: string;
 };
 
+export type ChromeWindow = { windowId: string; name: string; tabCount: number };
+
 const FORMAT_ERROR = "Chrome returned tabs in an unexpected format";
 
 export function stripScheme(url: string): string {
@@ -22,14 +24,13 @@ function isTabShape(value: unknown): value is Tab {
   );
 }
 
-export function parseTabs(json: string): Tab[] {
-  let data: unknown;
-  try {
-    data = JSON.parse(json);
-  } catch {
-    throw new Error(FORMAT_ERROR);
-  }
-  if (!Array.isArray(data)) throw new Error(FORMAT_ERROR);
+function isWindowShape(value: unknown): value is ChromeWindow {
+  if (typeof value !== "object" || value === null) return false;
+  const v = value as Record<string, unknown>;
+  return typeof v.windowId === "string" && typeof v.name === "string" && v.name !== "" && typeof v.tabCount === "number";
+}
+
+function parseTabList(data: unknown[]): Tab[] {
   const seen = new Set<string>();
   const tabs: Tab[] = [];
   for (const entry of data) {
@@ -43,6 +44,23 @@ export function parseTabs(json: string): Tab[] {
     });
   }
   return tabs;
+}
+
+export function parseChrome(json: string): { tabs: Tab[]; windows: ChromeWindow[] } {
+  let data: unknown;
+  try {
+    data = JSON.parse(json);
+  } catch {
+    throw new Error(FORMAT_ERROR);
+  }
+  const d = (typeof data === "object" && data !== null ? data : {}) as Record<string, unknown>;
+  if (Array.isArray(data) || !Array.isArray(d.tabs) || !Array.isArray(d.windows)) throw new Error(FORMAT_ERROR);
+  return {
+    tabs: parseTabList(d.tabs),
+    windows: d.windows
+      .filter(isWindowShape)
+      .map((w) => ({ windowId: w.windowId, name: w.name, tabCount: w.tabCount })),
+  };
 }
 
 export function tabDomain(url: string): string {

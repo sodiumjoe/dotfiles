@@ -2,7 +2,7 @@ import { environment } from "@raycast/api";
 import { execFile } from "node:child_process";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { parseTabs, type Tab } from "./tabs";
+import { parseChrome, type ChromeWindow, type Tab } from "./tabs";
 
 const run = promisify(execFile);
 
@@ -40,8 +40,12 @@ function status<T extends string>(stdout: string, allowed: readonly T[]): T {
   return value as T;
 }
 
-export async function listTabs(): Promise<Tab[]> {
-  return parseTabs(await chromeTabs(["list"]));
+export async function listChrome(): Promise<{ tabs: Tab[]; windows: ChromeWindow[] }> {
+  return parseChrome(await chromeTabs(["list"]));
+}
+
+export async function focusWindow(window: ChromeWindow): Promise<"focused" | "missing"> {
+  return status(await chromeTabs(["focus-window", window.windowId, window.name]), ["focused", "missing"] as const);
 }
 
 export async function focusTab(tab: Tab): Promise<"focused" | "missing"> {

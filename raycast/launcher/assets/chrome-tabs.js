@@ -34,6 +34,24 @@ function collectTabs({ windowIds, modes, tabIds, titles, urls }) {
   return tabs;
 }
 
+function collectWindows({ windowIds, modes, givenNames, tabIds }) {
+  if ([modes, givenNames, tabIds].some((list) => list.length !== windowIds.length)) return [];
+  const windows = [];
+  for (let w = 0; w < windowIds.length; w++) {
+    const name = (givenNames[w] || "").trim();
+    if (modes[w] !== "normal" || name === "") continue;
+    windows.push({ windowId: String(windowIds[w]), name, tabCount: tabIds[w].length });
+  }
+  return windows;
+}
+
+function pickWindow(target, windows) {
+  const same = windows.find((w) => w.id === target.windowId && w.name === target.name);
+  if (same) return same.id;
+  const byName = windows.find((w) => w.name === target.name);
+  return byName ? byName.id : null;
+}
+
 function origin(url) {
   const match = /^[a-z][\w+.-]*:\/\/[^/?#]*/i.exec(url || "");
   return match ? match[0].toLowerCase() : null;
@@ -60,6 +78,7 @@ function snapshot(app) {
   return {
     windowIds: app.windows.id(),
     modes: app.windows.mode(),
+    givenNames: app.windows.givenName(),
     tabIds: app.windows.tabs.id(),
     titles: app.windows.tabs.title(),
     urls: app.windows.tabs.url(),
@@ -97,6 +116,21 @@ function focus(app, target) {
   }
 }
 
+function focusWindow(app, target) {
+  const named = collectWindows(snapshot(app)).map((w) => ({ id: w.windowId, name: w.name }));
+  const id = pickWindow(target, named);
+  if (!id) return "missing";
+  try {
+    const window = app.windows.byId(Number(id));
+    window.visible = true;
+    window.index = 1;
+    app.activate();
+    return "focused";
+  } catch (error) {
+    return "missing";
+  }
+}
+
 function close(app, target) {
   try {
     const tab = app.windows
@@ -114,7 +148,14 @@ function run(argv) {
   const [command, ...rest] = argv;
   if (command === "list") {
     const app = runningApp(rest[0] || "Google Chrome");
-    return JSON.stringify(app ? collectTabs(snapshot(app)) : []);
+    if (!app) return JSON.stringify({ tabs: [], windows: [] });
+    const data = snapshot(app);
+    return JSON.stringify({ tabs: collectTabs(data), windows: collectWindows(data) });
+  }
+  if (command === "focus-window") {
+    const [windowId, name, appName] = rest;
+    const app = runningApp(appName || "Google Chrome");
+    return JSON.stringify({ status: app ? focusWindow(app, { windowId, name }) : "missing" });
   }
   if (command === "focus" || command === "close") {
     const [windowId, tabId, url, name] = rest;
@@ -126,9 +167,9 @@ function run(argv) {
     });
   }
   throw new Error(
-    "Usage: chrome-tabs.js list [app] | focus|close <windowId> <tabId> <url> [app]",
+    "Usage: chrome-tabs.js list [app] | focus|close <windowId> <tabId> <url> [app] | focus-window <windowId> <name> [app]",
   );
 }
 
 if (typeof module !== "undefined")
-  module.exports = { collectTabs, pickFocusTarget };
+  module.exports = { collectTabs, collectWindows, pickFocusTarget, pickWindow };

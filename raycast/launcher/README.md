@@ -1,13 +1,14 @@
 # Launcher
 
-A local Raycast extension with one command, Launcher. It searches installed applications, open Google Chrome tabs, and the Raycast commands listed in `commands.json` from one search bar with no prefix. It's meant to replace Alfred on Cmd+Space.
+A local Raycast extension with one command, Launcher. It searches named Google Chrome windows, open Chrome tabs, installed applications, and the Raycast commands listed in `commands.json` from one search bar with no prefix. It's meant to replace Alfred on Cmd+Space.
 
-The list has three sections: Applications, Chrome Tabs and Commands. Frequently and recently used items rank higher within each section. Chrome tabs are read through AppleScript, so the Raycast browser extension isn't needed. The last tab list shows immediately while a fresh one loads.
+The list has four sections, in this order: Chrome Windows, Chrome Tabs, Applications and Commands. Chrome Windows lists only windows you have named with Chrome's Name Window… command, with each window's tab count. Frequently and recently used items rank higher within each section. Chrome tabs are read through AppleScript, so the Raycast browser extension isn't needed. The last tab list shows immediately while a fresh one loads.
 
 ## Actions
 
 | Item | Enter | Other actions (Cmd+K) |
 |---|---|---|
+| Chrome window | Bring it to the front, with the tab it had active. If the window's ID changed, for example after a Chrome restart, find it by name. | |
 | Application | Open it | |
 | Chrome tab | Switch to it. If the listed tab has closed, switch to another tab with the same URL, or to the same tab if it has moved to another page on the same site. Otherwise open the URL. | Copy URL (Cmd+Shift+C), Copy as Markdown Link (Cmd+Shift+L), Close Tab (Ctrl+X) |
 | Command | Run it through its deeplink | |
@@ -44,6 +45,7 @@ Get a command's deeplink from the Copy Deeplink action on that command in Raycas
 These need Raycast installed:
 
 - The list appears instantly on the second open, and tabs refresh in place.
+- Typing part of a window name, such as `climate`, lists that window first, and Enter brings it to the front.
 - Typing a tab title with no prefix finds the tab, and Enter switches to it.
 - A tab closed after the list opened falls back to opening its URL.
 - A Gmail or Jira tab that changed its own URL after the list was cached is switched to, not opened again.

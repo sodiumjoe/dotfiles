@@ -1,7 +1,16 @@
 import { expect, test } from "vitest";
-import { parseTabs, tabDomain, tabKeywords, type Tab } from "./tabs";
+import {
+  parseChrome,
+  tabDomain,
+  tabKeywords,
+  type ChromeWindow,
+  type Tab,
+} from "./tabs";
 
-const raw = (tabs: unknown) => JSON.stringify(tabs);
+const tabsOf = (tabs: unknown) =>
+  parseChrome(JSON.stringify({ tabs, windows: [] })).tabs;
+const windowsOf = (windows: unknown) =>
+  parseChrome(JSON.stringify({ tabs: [], windows })).windows;
 const t = (over: Partial<Tab> = {}): Tab => ({
   windowId: "1",
   tabId: "2",
@@ -9,31 +18,52 @@ const t = (over: Partial<Tab> = {}): Tab => ({
   url: "https://jira.corp.stripe.com/browse/JIRA-1234",
   ...over,
 });
+const w = (over: Partial<ChromeWindow> = {}): ChromeWindow => ({
+  windowId: "1",
+  name: "[CLIMATE]",
+  tabCount: 3,
+  ...over,
+});
 
-test("parses tabs", () => expect(parseTabs(raw([t()]))).toEqual([t()]));
+test("parses tabs", () => expect(tabsOf([t()])).toEqual([t()]));
 
 test("drops entries missing string fields", () =>
-  expect(parseTabs(raw([t(), { windowId: "1", title: "x" }, null]))).toEqual([
-    t(),
-  ]));
+  expect(tabsOf([t(), { windowId: "1", title: "x" }, null])).toEqual([t()]));
 
 test("keeps the first tab for a duplicate URL", () =>
   expect(
-    parseTabs(raw([t(), t({ windowId: "9", tabId: "8", title: "Other" })])),
+    tabsOf([t(), t({ windowId: "9", tabId: "8", title: "Other" })]),
   ).toEqual([t()]));
 
 test("falls back to the URL without scheme for an empty title", () =>
-  expect(parseTabs(raw([t({ title: "" })]))[0].title).toBe(
+  expect(tabsOf([t({ title: "" })])[0].title).toBe(
     "jira.corp.stripe.com/browse/JIRA-1234",
   ));
 
-test("rejects non-array output", () =>
-  expect(() => parseTabs("{}")).toThrow(
+test("parses windows", () => expect(windowsOf([w()])).toEqual([w()]));
+
+test("drops windows without a name or a numeric tab count", () =>
+  expect(
+    windowsOf([
+      w(),
+      w({ windowId: "2", name: "" }),
+      { windowId: "3", name: "[X]", tabCount: "3" },
+      null,
+    ]),
+  ).toEqual([w()]));
+
+test("rejects output without tab and window lists", () =>
+  expect(() => parseChrome("{}")).toThrow(
+    "Chrome returned tabs in an unexpected format",
+  ));
+
+test("rejects the old array-only output", () =>
+  expect(() => parseChrome("[]")).toThrow(
     "Chrome returned tabs in an unexpected format",
   ));
 
 test("rejects invalid JSON", () =>
-  expect(() => parseTabs("not json")).toThrow(
+  expect(() => parseChrome("not json")).toThrow(
     "Chrome returned tabs in an unexpected format",
   ));
 
