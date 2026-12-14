@@ -333,7 +333,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const whileHub = (step: () => void): void => { void hubRole().then(hub => { if (hub) step() }).catch(error => events.append({ type: "message_role_failed", message: String(error).slice(0, 512) })) }
     const removals = createRemovals(root)
     await removals.load().catch(error => events.append({ type: "message_removals_failed", message: String(error).slice(0, 512) }))
-    void servedMessaging.removed(removals.list()).catch(error => events.append({ type: "message_removal_failed", message: String(error).slice(0, 512) }))
+    const applyRemovals = (): void => { void servedMessaging.removed(removals.list()).catch(error => events.append({ type: "message_removal_failed", message: String(error).slice(0, 512) })) }
+    applyRemovals()
     remotes = createRemoteRosters({
       list: () => inventory.list(),
       wait: async (hostId, after, waitMs) => text(object(await hosts.request({ hostId, channel: "live-wait", payload: { after, waitMs } }, undefined, waitMs + 5000)).revision),
@@ -390,6 +391,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       try { delegation.tick() } catch {}
       try { servedNames.tick() } catch {}
       try { servedMessaging.tick() } catch {}
+      applyRemovals()
       whileHub(() => { mover?.tick(); passing.tick() })
     }, 60000)
     coordinatorTimer.unref()

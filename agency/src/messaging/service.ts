@@ -96,6 +96,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     ...(log ? { log } : {}),
   })
   const removed = async (hostIds: string[]): Promise<void> => {
+    if (hostIds.length === 0) return
     const state = await records.host()
     const added = [...new Set(hostIds)].filter(id => id !== input.hostId && !Object.hasOwn(state.removed, id))
     if (added.length === 0) return
