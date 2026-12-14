@@ -881,6 +881,17 @@ test("recovers an unfinished box at start and uses it before it is named", { tim
   assert.deepEqual((await listOf(coordinator, parentA)).map(value => value.box), ["climate-agency-ab12"])
 })
 
+test("poolStatus reads pay names and created boxes, and is null when neither is known", { timeout: 5000 }, async () => {
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [row(agent(50), "working")]), host(boxId(2), null)], pool = fakePool(hosts)
+  const { coordinator, sent } = world(hosts, { pool: pool.pool })
+  assert.deepEqual([devbox, boxId(1), boxId(2), boxId(3)].map(hostId => coordinator.poolStatus(hostId)), [false, true, null, null])
+  await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  const made = hosts.at(-1)!
+  assert.equal(made.name, null)
+  assert.equal(coordinator.poolStatus(made.hostId), true)
+})
+
 const settings = (mode: string | null) => async () => ({ backendId: "claude-agent-acp" as ProviderId, mode })
 
 test("an explicit mode only goes to boxes that accept modes", async () => {

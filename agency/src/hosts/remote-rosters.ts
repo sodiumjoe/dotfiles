@@ -21,15 +21,18 @@ export function createRemoteRosters(input: {
   listEveryMs?: number
   listGapMs?: number
   outdatedRetryMs?: number
-}): { hosts(): RemoteHost[]; close(): void } {
+}): { hosts(): RemoteHost[]; settled(timeoutMs: number): Promise<void>; close(): void } {
   const intervalMs = input.intervalMs ?? 5000, waitMs = input.waitMs ?? 8000, refreshMs = input.refreshMs ?? 60000
   const backoffMs = input.backoffMs ?? 5000, maxBackoffMs = input.maxBackoffMs ?? 300000
   const listEveryMs = input.listEveryMs ?? 3600000, listGapMs = input.listGapMs ?? 60000, outdatedRetryMs = input.outdatedRetryMs ?? 60000
   const entries = new Map<string, Entry>()
-  let closed = false, timer: NodeJS.Timeout | undefined
+  const waiters = new Set<() => void>()
+  let closed = false, timer: NodeJS.Timeout | undefined, inventoried = false, reviewed = !input.listing
   const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms).unref() })
   const gone = (entry: Entry) => closed || entry.stopped
   const changed = (hostId: string) => { try { input.onChange?.(hostId) } catch {} }
+  const isSettled = (): boolean => closed || inventoried && (reviewed || entries.size === 0) && [...entries.values()].every(entry => entry.host.state !== "connecting")
+  const check = (): void => { if (isSettled()) for (const wake of [...waiters]) wake() }
   async function run(entry: Entry): Promise<void> {
     let after: string | null = null, readAt = 0, failures = 0
     while (!gone(entry)) {
@@ -45,6 +48,7 @@ export function createRemoteRosters(input: {
           readAt = Date.now()
         }
         entry.host = { ...entry.host, state: "online", since: null, error: null }
+        check()
         if (revision !== after) changed(entry.host.hostId)
         after = revision
         failures = 0
@@ -54,12 +58,14 @@ export function createRemoteRosters(input: {
         after = null
         if (message === "UNSUPPORTED_CAPABILITY") {
           entry.host = { ...entry.host, state: "outdated", since: null, error: message }
+          check()
           if (was === "online") changed(entry.host.hostId)
           await sleep(outdatedRetryMs)
           continue
         }
         failures++
         entry.host = { ...entry.host, state: "offline", since: was === "offline" ? entry.host.since : Date.now(), error: message }
+        check()
         if (was === "online") changed(entry.host.hostId)
         await sleep(Math.min(backoffMs * 2 ** (failures - 1), maxBackoffMs))
       }
@@ -105,8 +111,12 @@ export function createRemoteRosters(input: {
         entries.set(enrollment.hostId, entry)
         void run(entry)
       }
-      await review(input.listing?.latest() ?? null)
+      inventoried = true
+      const listing = input.listing?.latest() ?? null
+      await review(listing)
       if (closed) return
+      if (listing !== null) reviewed = true
+      check()
       requestListing()
     } catch {}
     if (!closed) { timer = setTimeout(() => void tick(), intervalMs); timer.unref() }
@@ -114,6 +124,13 @@ export function createRemoteRosters(input: {
   void tick()
   return {
     hosts: () => [...entries.values()].map(entry => structuredClone(entry.host)).sort((a, b) => a.hostname.localeCompare(b.hostname)),
-    close() { closed = true; if (timer) clearTimeout(timer) },
+    settled: timeoutMs => new Promise<void>(resolve => {
+      if (isSettled()) { resolve(); return }
+      const wake = (): void => { clearTimeout(deadline); waiters.delete(wake); resolve() }
+      const deadline = setTimeout(wake, timeoutMs)
+      deadline.unref()
+      waiters.add(wake)
+    }),
+    close() { closed = true; if (timer) clearTimeout(timer); check() },
   }
 }

@@ -170,6 +170,44 @@ test("the runtime bridge forwards a devbox's names requests, and the devbox repo
   await f.verifyZeroSurvivors()
 })
 
+test("a devbox sends to an agent on another host through the laptop, and reports a lost reply as pending", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot), seen: Array<[string, Record<string, unknown>]> = []
+  let mode: "stored" | "pending" | "older" = "stored"
+  const ok = (result: unknown) => ({ protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result })
+  transport.peer.onRequest(async (channel, payload) => {
+    const value = payload as Record<string, unknown>
+    seen.push([channel, value])
+    if (channel === "names" && value.op === "resolve") return ok({ state: "resolved", agent: { agentId: value.target, hostId: gamma, host: "gamma", name: null } })
+    if (channel !== "message") throw new Error("unexpected " + channel)
+    if (mode === "older") throw new Error("UNSUPPORTED_CAPABILITY")
+    return ok(mode === "stored" ? { state: "stored", reason: null } : { state: "pending" })
+  })
+  const send = (target = randomUUID()) => f.request({ op: "send", callerAgentId: a, target, text: "hello" }) as Promise<{ state: string; messageId: string; to: { agentId: string; hostId: string; host: string } }>
+  const accepted = await send()
+  assert.deepEqual([accepted.state, accepted.to.hostId, accepted.to.host], ["accepted", gamma, "gamma"])
+  assert.equal((await records.sent.get(accepted.messageId))?.state, "accepted")
+  const forwarded = seen.filter(([channel]) => channel === "message").map(([, value]) => value)
+  assert.equal(forwarded.length, 1)
+  const item = forwarded[0]!.item as { key: { senderHostId: string; senderAgentId: string; messageId: string; kind: string }; receiver: { hostId: string; agentId: string } }
+  assert.deepEqual([forwarded[0]!.op, item.key.senderHostId, item.key.senderAgentId, item.key.messageId, item.key.kind, item.receiver], ["send", f.paths.hostKey, a, accepted.messageId, "request", { hostId: gamma, agentId: accepted.to.agentId }])
+  mode = "pending"
+  const pending = await send()
+  assert.equal(pending.state, "pending")
+  const outgoing = await transport.request("live-request", { op: "message-outgoing" }, { timeoutMs: 10000 }) as { ok: boolean; result: { items: Array<{ key: { messageId: string } }> } }
+  assert.deepEqual(outgoing.result.items.map(value => value.key.messageId), [pending.messageId])
+  mode = "older"
+  assert.deepEqual(await f.failure(send()), { code: "UNAVAILABLE", message: OLD_LAPTOP })
+  transport.close(); await transport.closed
+  const absent = await until(async () => {
+    const failure = await f.failure(send())
+    return failure.message === NOT_CONNECTED ? failure : undefined
+  }, 15000)
+  assert.equal(absent.code, "UNAVAILABLE")
+  await f.verifyZeroSurvivors()
+})
+
 test("forgetting a named agent on a connected devbox frees its name on the laptop, and a failure does not fail the forget", { timeout: 60000 }, async t => {
   const { f, transport } = await remote(t)
   await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)

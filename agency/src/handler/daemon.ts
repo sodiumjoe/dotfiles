@@ -46,7 +46,7 @@ import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { NAME_OPS, answerIndex, createLaptopNames, type LaptopNames } from "../names/index-read.js"
 import { createNameStore } from "../names/store.js"
-import { createNameHub } from "../names/hub.js"
+import { createNameHub, hostLabel } from "../names/hub.js"
 import { createHostLabel, createNaming, type Naming } from "../names/naming.js"
 import { createHostRole } from "../hosts/role.js"
 import { DELEGATION_OPS, delegationReply } from "../delegation/requests.js"
@@ -58,9 +58,11 @@ import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
 import { createMessaging, type Messaging } from "../messaging/service.js"
 import { MESSAGE_OPS } from "../messaging/ops.js"
-import { UNAVAILABLE_MESSAGING } from "../messaging/model.js"
+import { READY_TIMEOUT_MS, STORE_TIMEOUT_MS, UNAVAILABLE_MESSAGING, type FromLabel } from "../messaging/model.js"
 import { markForgotten } from "../messaging/records.js"
 import { createRemovals } from "../messaging/removals.js"
+import { createMover, type Mover } from "../messaging/mover.js"
+import { answerMessageUpward } from "../messaging/upward.js"
 import { hostname } from "node:os"
 
 export type HandlerOptions = {
@@ -272,8 +274,16 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const servedCore = core
     const outboxes = createOutboxStore(root), offers = createOfferStore()
     const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
+    const inventory = createHostInventory(root)
+    const role = createHostRole({ root, enrolled: async () => (await inventory.list()).length })
+    let mover: Mover | undefined
+    const hubRole = async (): Promise<boolean> => await role.role() === "hub"
     const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, generation: options.generation, core, outboxes, names, identify: context => context.source === "peer" && relay.identify(context.peer), hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
-      resolve: (target, scope) => naming ? naming.resolve(target, scope) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event) })
+      resolve: (target, scope) => naming ? naming.resolve(target, scope) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event),
+      role: () => role.role(),
+      forward: item => mover ? mover.forward(item, options.paths.hostKey) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)),
+      ready: async () => { if (await hubRole()) await mover?.ready() },
+      relay: { owners: () => relay.owners(), identified: () => relay.identified(), upward: (payload, signal, channel) => relay.upward(payload, signal, channel) } })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)
@@ -305,11 +315,10 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       return channel === "entry-open" ? entry.open(id(value.commandId), value.ref as never) : entry.inspect(id(value.commandId))
     })
     const coreBridge = bridge
-    const inventory = createHostInventory(root)
-    const role = createHostRole({ root, enrolled: async () => (await inventory.list()).length })
     router = createHostRouter({ hostId: options.paths.hostKey, inventory, local: (channel, payload, signal) => coreBridge.dispatch(channel, payload, signal ?? new AbortController().signal), connect: enrollment => connectBridge(enrollment, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"] }),
       upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator),
-      names: (payload, _signal, sourceHostId) => naming ? naming.answerUpward(payload, sourceHostId) : bridgeError("HANDLER_UNAVAILABLE") })
+      names: (payload, _signal, sourceHostId) => naming ? naming.answerUpward(payload, sourceHostId) : bridgeError("HANDLER_UNAVAILABLE"),
+      messages: (payload, _signal, sourceHostId) => answerMessageUpward(payload, sourceHostId, { role: () => role.role(), forward: item => mover ? mover.forward(item, sourceHostId) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)) }) })
     const relay = registerHostRouter({ bridge, router, strict: () => messaging?.hubKnown() ?? false, onOwners: count => {
       if (count === 0) offers.clear("withdrawn: lost connection to the laptop")
       else void role.markRelayOwner().catch(error => events.append({ type: "relay_marker_failed", message: String(error).slice(0, 512) }))
@@ -320,6 +329,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
     })
     let laptopNames: LaptopNames | undefined
+    const whileHub = (step: () => void): void => { void hubRole().then(hub => { if (hub) step() }).catch(error => events.append({ type: "message_role_failed", message: String(error).slice(0, 512) })) }
     const removals = createRemovals(root)
     await removals.load().catch(error => events.append({ type: "message_removals_failed", message: String(error).slice(0, 512) }))
     void servedMessaging.removed(removals.list()).catch(error => events.append({ type: "message_removal_failed", message: String(error).slice(0, 512) }))
@@ -338,7 +348,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten()
       },
       log: event => events.append(event),
-      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId) },
+      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId); whileHub(() => mover?.changed(hostId)) },
     })
     const remoteHosts = remotes
     const label = createHostLabel({ role: () => role.role(), store: names })
@@ -357,6 +367,12 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       },
       request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
       pool, enrolled: async () => (await inventory.list()).map(value => value.hostname), log: event => events.append(event) })
+    const messageHost = (hostId: string): string => hostId === options.paths.hostKey ? "laptop" : hostLabel(remoteHosts.hosts().find(value => value.hostId === hostId) ?? { hostId, hostname: hostId.slice(0, 12), name: null }, options.paths.hostKey)
+    const messageLabel = async (hostId: string, agentId: string): Promise<FromLabel> => ({ name: hostId === options.paths.hostKey ? (await names.list()).get(agentId) ?? null : hub.names(hostId).get(agentId) ?? null, host: messageHost(hostId) })
+    mover = createMover({ root, hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), enrolled: async () => (await inventory.list()).map(value => value.hostId),
+      request: (hostId, payload, signal) => hosts.request({ hostId, channel: "live-request", payload }, signal ?? AbortSignal.timeout(STORE_TIMEOUT_MS)).then(unwrapReply),
+      messageLabel, hostLabel: messageHost, poolStatus: hostId => delegation.poolStatus(hostId), removals,
+      settled: () => remoteHosts.settled(READY_TIMEOUT_MS).then(() => laptopNames?.settled()), log: event => events.append(event) })
     const isLaptop = (): boolean => remoteHosts.hosts().length > 0
     delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
     const decideChild = async (parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> => {
@@ -369,6 +385,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       try { delegation.tick() } catch {}
       try { servedNames.tick() } catch {}
       try { servedMessaging.tick() } catch {}
+      whileHub(() => mover?.tick())
     }, 60000)
     coordinatorTimer.unref()
     const tableCore = core
@@ -377,7 +394,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       let after: string | null = null
       while (watchingTable) {
         after = await tableCore.changed(after, 30000).catch(() => null)
-        if (watchingTable) try { delegation.changed(options.paths.hostKey) } catch {}
+        if (watchingTable) { try { delegation.changed(options.paths.hostKey) } catch {} whileHub(() => mover?.changed(options.paths.hostKey)) }
       }
     })()
     if (options.attentionNotify) {

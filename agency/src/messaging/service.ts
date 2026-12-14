@@ -2,20 +2,23 @@ import type { LaunchEnvironment } from "../agent/environment.js"
 import type { JsonObject } from "../agent/session-config.js"
 import type { BridgeContext } from "../bridge/server.js"
 import type { OutboxStore } from "../delegation/outbox.js"
+import type { HostRole } from "../hosts/role.js"
 import type { LiveCore } from "../live/core.js"
 import { RequestError } from "../live/errors.js"
 import type { LiveReply } from "../live/protocol.js"
 import type { AgentAddress } from "../names/hub.js"
+import { NOT_CONNECTED } from "../names/naming.js"
 import type { NameStore } from "../names/store.js"
 import { createMessageCommands, type MessageCommands } from "./commands.js"
 import { createDelivery } from "./delivery.js"
-import { createExchange, type Exchange } from "./exchange.js"
+import { createExchange, type Exchange, type StoreResult } from "./exchange.js"
 import { createHandling } from "./handling.js"
 import { createLifecycle } from "./lifecycle.js"
-import { unreachable, type FromLabel } from "./model.js"
+import { unreachable, type FromLabel, type MessageItem } from "./model.js"
 import { answerMessageOp, type Hello } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
 import { createRecords, markForgotten, type Records } from "./records.js"
+import { sendUpward, type UpwardRelay } from "./upward.js"
 
 export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; hubKnown(): boolean; watch(): () => void; tick(): void; forgotten(agentId: string): Promise<void>; removed(hostIds: string[]): Promise<void>; flushed(): Promise<void> }
 export type MessagingInput = {
@@ -27,6 +30,10 @@ export type MessagingInput = {
   names: NameStore
   hostLabel(): Promise<string>
   resolve(target: string, scope: "local" | "any"): Promise<AgentAddress>
+  role(): Promise<HostRole>
+  forward?(item: MessageItem): Promise<StoreResult | "pending">
+  ready?(): Promise<void>
+  relay?: UpwardRelay
   environment(): LaunchEnvironment
   stopping(): boolean
   identify?(context: BridgeContext): boolean
@@ -59,9 +66,16 @@ export function createMessaging(input: MessagingInput): Messaging {
     hostId: input.hostId, core, records, queues, exchange, outboxes: input.outboxes, now,
     resolve: (target, scope) => input.resolve(target, scope),
     hopOf: agentId => handling.hopOf(agentId),
+    ...(input.ready ? { ready: input.ready } : {}),
     attempt: async (item, to) => {
-      if (to.hostId !== input.hostId) throw new RequestError("UNAVAILABLE", unreachable(to.host))
-      return exchange.store(item, await label(item.key.senderAgentId))
+      if (to.hostId === input.hostId) return exchange.store(item, await label(item.key.senderAgentId))
+      const role = await input.role()
+      if (role === "hub" && input.forward) return input.forward(item)
+      if (role === "devbox") {
+        if (!input.relay) throw new RequestError("UNAVAILABLE", NOT_CONNECTED)
+        return sendUpward(item, input.relay)
+      }
+      throw new RequestError("UNAVAILABLE", unreachable(to.host))
     },
   })
   const delivery = createDelivery({

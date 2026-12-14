@@ -24,7 +24,7 @@ export type DelegateRequest =
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
   | { op: "decide"; parent: ParentLink; ref: PermissionRef; optionId: string }
-export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void }
+export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void; poolStatus(hostId: string): boolean | null }
 type Pending = { parent: ParentLink; box: string | null; hostId: string | null; state: "choosing" | "creating" | "starting"; cancelled: boolean }
 type Failure = { childId: string; parent: ParentLink; box: string | null; submissionId: string; text: string; state: string; at: number; misses: number }
 type Inherit = { backendId: ProviderId; mode: string }
@@ -466,6 +466,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   const waitingFor = (parent: ParentLink, childId: string): Pending | undefined => { const job = pending.get(childId); return job && same(job.parent, parent) ? job : undefined }
   recover()
   return {
+    poolStatus(hostId) {
+      const name = host(hostId)?.name ?? named.get(hostId) ?? null
+      return name === null ? null : POOL_NAME.test(name)
+    },
     async handle(request) {
       if (request.op === "start") return start(request)
       if (request.op === "ask") {

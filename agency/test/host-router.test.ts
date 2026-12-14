@@ -202,6 +202,25 @@ test("the laptop answers a names request from a devbox with that devbox's host I
   refused.hosts.close()
 })
 
+test("the laptop answers a message request from a devbox with that devbox's host ID, and an older router refuses it", async () => {
+  const signal = new AbortController().signal
+  const capture = async (messages?: (payload: unknown, signal: AbortSignal, sourceHostId: string) => Promise<unknown>) => {
+    let reverse!: (channel: string, payload: unknown, requestId: string, signal: AbortSignal) => Promise<unknown>
+    const { transport } = fakeTransport(async () => "ok")
+    ;(transport.peer as unknown as { onRequest: (handler: typeof reverse) => void }).onRequest = handler => { reverse = handler }
+    const hosts = createHostRouter({ hostId: local, inventory: { list: async () => [{ hostId: remote, hostname: "devbox" }] }, local: async () => null, connect: async () => transport, ...(messages ? { messages } : {}) })
+    await hosts.request({ hostId: remote, channel: "live-read", payload: {} })
+    return { reverse, hosts }
+  }
+  const handled = await capture(async (payload, _signal, sourceHostId) => ({ handled: payload, sourceHostId }))
+  assert.deepEqual(await handled.reverse("message", { op: "send", item: {} }, "r", signal), { handled: { op: "send", item: {} }, sourceHostId: remote })
+  await assert.rejects(handled.reverse("names", { op: "resolve", target: "x" }, "r", signal), /UNSUPPORTED_CAPABILITY/)
+  handled.hosts.close()
+  const refused = await capture()
+  await assert.rejects(refused.reverse("message", { op: "send", item: {} }, "r", signal), /UNSUPPORTED_CAPABILITY/)
+  refused.hosts.close()
+})
+
 function relayPeers(strict?: () => boolean) {
   let handle!: (input: { context: unknown; channel: string; payload: unknown; signal: AbortSignal }) => Promise<unknown>
   const bridge = { register: (_channels: readonly string[], endpoint: typeof handle) => { handle = endpoint; return () => {} } } as unknown as HandlerBridge
