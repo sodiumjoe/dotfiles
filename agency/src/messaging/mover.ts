@@ -113,6 +113,15 @@ export function createMover(input: MoverInput): Mover {
     }
   }
 
+  const readmit = async (hostIds: string[]): Promise<void> => {
+    const back = hostIds.filter(hostId => input.removals.has(hostId))
+    if (back.length === 0) return
+    try {
+      await input.removals.readmit(back)
+      log?.({ type: "message_hosts_readmitted", hostIds: back })
+    } catch (error) { log?.({ type: "message_readmit_failed", hostIds: back, message: errorText(error) }) }
+  }
+
   const hello = runner("hello", async hostId => {
     const value = host(hostId)
     if (hostId === own || value?.state !== "online") return
@@ -121,6 +130,7 @@ export function createMover(input: MoverInput): Mover {
       const answer = await call(hostId, { op: "message-hello", hubHostId: own, pool: await poolOf(hostId), removed: input.removals.list().slice(-REMOVED_LIMIT) })
       support.set(hostId, { state: "yes", generation })
       if (typeof answer.empty === "boolean") empties.set(hostId, answer.empty)
+      await readmit([hostId])
     } catch (error) {
       if (unsupported(error)) { support.set(hostId, { state: "no", generation }); return }
       log?.({ type: "message_hello_failed", hostId, message: errorText(error) })
@@ -260,6 +270,7 @@ export function createMover(input: MoverInput): Mover {
           const enrolled = new Set(await input.enrolled())
           await prunePools(enrolled)
           for (const map of [seen, epoch, marks, support, empties]) for (const hostId of [...map.keys()]) if (!enrolled.has(hostId)) map.delete(hostId)
+          await readmit(input.hosts().filter(value => enrolled.has(value.hostId) && value.state === "online").map(value => value.hostId))
         } catch (error) { log?.({ type: "message_prune_failed", message: errorText(error) }) }
         const round = input.hosts().map(value => value.hostId).filter(hostId => { observe(hostId); return wantsHello(hostId) })
         await Promise.all(round.map(hostId => hello(hostId)))

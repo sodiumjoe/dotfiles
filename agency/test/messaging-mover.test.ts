@@ -312,6 +312,32 @@ test("items toward a removed host are refused or dropped, and every host gets th
   assert.deepEqual(reloaded.list(), [gamma])
 })
 
+test("a removed host that is enrolled again is no longer refused once the laptop sees it", async t => {
+  const w = await world(t)
+  const b1 = w.b.agent(), g1 = w.c.agent()
+  await start(w)
+  await w.removals.record(gamma)
+  w.state.enrolled = [beta]
+  w.state.hosts = [remote(beta, "beta")]
+  w.mover.tick()
+  await w.mover.settled()
+  await assert.rejects(w.b.commands.send(b1, g1, "hi"), { code: "INVALID", message: hostRemoved("gamma") })
+  w.state.enrolled = [beta, gamma]
+  w.state.hosts = [remote(beta, "beta"), remote(gamma, "gamma", "offline")]
+  w.mover.tick()
+  await w.mover.settled()
+  assert.deepEqual(w.removals.list(), [gamma])
+  w.state.hosts = [remote(beta, "beta"), remote(gamma, "gamma")]
+  w.mover.tick()
+  await w.mover.settled()
+  assert.deepEqual(w.removals.list(), [])
+  const reloaded = createRemovals(w.laptop.root)
+  await reloaded.load()
+  assert.deepEqual(reloaded.list(), [])
+  assert.equal((await w.b.commands.send(b1, g1, "hi")).state, "accepted")
+  assert.deepEqual((await w.c.queues.inbox.list(g1)).map(entry => entry.item.text), ["hi"])
+})
+
 test("a request from or to a pool box, or a host the laptop cannot place, is refused", async t => {
   const w = await world(t)
   const b1 = w.b.agent(), g1 = w.c.agent(), d1 = randomUUID()
