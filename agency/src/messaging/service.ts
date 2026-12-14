@@ -1,0 +1,79 @@
+import type { LaunchEnvironment } from "../agent/environment.js"
+import type { JsonObject } from "../agent/session-config.js"
+import type { BridgeContext } from "../bridge/server.js"
+import type { OutboxStore } from "../delegation/outbox.js"
+import type { LiveCore } from "../live/core.js"
+import type { LiveReply } from "../live/protocol.js"
+import type { NameStore } from "../names/store.js"
+import { createDelivery } from "./delivery.js"
+import { createExchange, type Exchange } from "./exchange.js"
+import { answerMessageOp } from "./ops.js"
+import { createQueues, type Queues } from "./queues.js"
+import { createRecords, type Records } from "./records.js"
+
+export type Messaging = { records: Records; queues: Queues; exchange: Exchange; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; flushed(): Promise<void> }
+export type MessagingInput = {
+  root: string
+  hostId: string
+  core: LiveCore
+  outboxes: OutboxStore
+  names: NameStore
+  hostLabel(): Promise<string>
+  environment(): LaunchEnvironment
+  stopping(): boolean
+  now?(): number
+  log?(event: { type: string } & Record<string, unknown>): void
+}
+
+const WAIT_MS = 30000
+const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 512)
+
+export function createMessaging(input: MessagingInput): Messaging {
+  const { core, log } = input
+  const now = input.now ?? Date.now
+  const records = createRecords(input.root, now), queues = createQueues(input.root, now)
+  const live = (agentId: string): boolean => core.liveAgents().some(agent => agent.agentId === agentId)
+  const exchange = createExchange({
+    hostId: input.hostId, records, queues, now,
+    restorable: async agentId => live(agentId) || await core.indexed(agentId),
+    known: async agentId => await core.known(agentId) || (await records.sent.list()).some(record => record.senderAgentId === agentId),
+    child: async agentId => await input.outboxes.read(agentId) !== null,
+    label: async agentId => ({ name: (await input.names.list()).get(agentId) ?? null, host: await input.hostLabel() }),
+    hostLabel: () => input.hostLabel(),
+    changed: () => core.touch(),
+    ...(log ? { log } : {}),
+  })
+  const delivery = createDelivery({ core, records, queues, exchange, now, environment: () => input.environment(), stopping: () => input.stopping(), ...(log ? { log } : {}) })
+  const step = async (restores: boolean): Promise<void> => {
+    try { await exchange.moveLocal() } catch (error) { log?.({ type: "message_move_failed", message: errorText(error) }) }
+    await delivery.run({ restores })
+  }
+  return {
+    records, queues, exchange,
+    answer: (payload, context) => answerMessageOp(payload, {
+      outgoing: async () => ({ state: "outgoing", items: await exchange.outgoing(), empty: await exchange.empty() }) as unknown as JsonObject,
+      store: async (item, from) => ({ ...await exchange.store(item, from) }),
+      moved: async outcomes => { await exchange.moved(outcomes); return { state: "marked" } },
+      confirm: async (sourceHostId, keys) => { await exchange.confirm(sourceHostId, keys); return { state: "confirmed" } },
+    }, context),
+    watch() {
+      let watching = true
+      void (async () => {
+        await delivery.start()
+        let after: string | null = null
+        while (watching) {
+          after = await core.changed(after, WAIT_MS).catch(() => null)
+          if (watching) await step(false)
+        }
+      })()
+      return () => { watching = false }
+    },
+    tick() { void step(true) },
+    async flushed() {
+      await delivery.idle()
+      await exchange.flushed()
+      await records.flushed()
+      await queues.flushed()
+    },
+  }
+}

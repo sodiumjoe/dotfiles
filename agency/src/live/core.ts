@@ -70,6 +70,7 @@ export type LiveCore = {
   detachPermissions(connectionId: string, target?: AgentTuple): void
   permissionDecision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   submitAcp(target: AgentTuple, request: AcpSubmissionRequest, beforeAccepted?: () => Promise<void>): Promise<SubmissionReceipt>
+  delivering<T>(agentId: string, run: () => Promise<T>): Promise<T>
   settledAcp(target: AgentTuple, submissionId: string): Promise<JsonObject>
   cancelTurn(target: AgentTuple, submissionId: string): Promise<SubmissionReceipt>
   setNative(target: AgentTuple, method: string, params: JsonObject): Promise<JsonObject>
@@ -92,7 +93,7 @@ const DROPPED_UPDATES_LOGGED = 20
 export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDependencies = {}): LiveCore {
   const droppedUpdates = new WeakMap<LiveAgent, number>()
   const { context, events } = input, root = context.paths.persistentRoot, generation = context.state.handlerGeneration
-  const table = createLiveTable(), admissions = new Map<string, Promise<void>>(), unverified = new Set<string>(), roster = createRoster({ index: input.index, homes: input.homes })
+  const table = createLiveTable(), admissions = new Map<string, Promise<void>>(), deliveries = new Map<string, Promise<void>>(), unverified = new Set<string>(), roster = createRoster({ index: input.index, homes: input.homes })
   const models = createModelCache({ root, ...(dependencies.modelSource ? { source: dependencies.modelSource } : {}), ...(events ? { log: event => events.append(event) } : {}) })
   const permissions = createPermissionArbiter({ hostId: context.paths.hostKey, handlerGeneration: generation, changed: () => table.touch() })
   const broker = createPermissionBroker({ routing: permissions, cwd: target => table.get(target.agentId)?.cwd ?? "/", respond(target, requestId, result) {
@@ -131,12 +132,13 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     return stopped
   }
   const verifiedStopped = (agentId: string): void => { if (unverified.has(agentId)) throw new RequestError("UNAVAILABLE", "agent " + agentId + " did not stop cleanly and its provider may still be running; restart the Handler to use it again") }
-  async function exclusive<T>(agentId: string, run: () => Promise<T>): Promise<T> {
-    const current = (admissions.get(agentId) ?? Promise.resolve()).then(run), tail = current.then(() => undefined, () => undefined)
-    admissions.set(agentId, tail)
-    void tail.then(() => { if (admissions.get(agentId) === tail) admissions.delete(agentId) })
+  function chained<T>(chains: Map<string, Promise<void>>, agentId: string, run: () => Promise<T>): Promise<T> {
+    const current = (chains.get(agentId) ?? Promise.resolve()).then(run), tail = current.then(() => undefined, () => undefined)
+    chains.set(agentId, tail)
+    void tail.then(() => { if (chains.get(agentId) === tail) chains.delete(agentId) })
     return current
   }
+  const exclusive = <T>(agentId: string, run: () => Promise<T>): Promise<T> => chained(admissions, agentId, run)
   function configuring<T>(work: Promise<T>): Promise<T> {
     table.touch()
     return work.finally(() => table.touch())
@@ -399,6 +401,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     detachPermissions: (connectionId, target) => { broker.detach(connectionId, target); table.touch() },
     permissionDecision: (connectionId, requestId, result) => broker.decision(connectionId, requestId, result),
     async submitAcp(target, request, beforeAccepted) { return bound(target).turns!.submitAcp(request, beforeAccepted) },
+    delivering: (agentId, run) => chained(deliveries, id(agentId), run),
     async settledAcp(target, submissionId) { const agent = bound(target); try { return await agent.turns!.settledAcp(submissionId) } catch (error) { throw await faultOf(agent) ?? error } },
     async cancelTurn(target, submissionId) { return bound(target).turns!.cancel(submissionId) },
     async setNative(target, method, params) {

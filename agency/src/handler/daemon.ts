@@ -56,6 +56,9 @@ import { createOfferStore } from "../delegation/offer-store.js"
 import { createPool, runPay, sshStatus } from "../delegation/pool.js"
 import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
+import { createMessaging, type Messaging } from "../messaging/service.js"
+import { MESSAGE_OPS } from "../messaging/ops.js"
+import { hostname } from "node:os"
 
 export type HandlerOptions = {
   paths: PlatformPaths
@@ -126,6 +129,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   let core: LiveCore | undefined
   let box: Box | undefined
   let stopWatch: (() => void) | undefined
+  let messaging: Messaging | undefined
+  let stopMessaging: (() => void) | undefined
   let router: HostRouter | undefined
   let remotes: ReturnType<typeof createRemoteRosters> | undefined
   let attentionTimer: NodeJS.Timeout | undefined
@@ -154,6 +159,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       () => bridge?.close(),
       () => acpServer?.close(),
       () => stopWatch?.(),
+      () => stopMessaging?.(),
       () => core?.close(),
       () => { options.status.destroy() },
       () => { options.gate.destroy() },
@@ -171,7 +177,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   const terminate = createHandlerTermination({
     async drain() {
       const failures: unknown[] = []
-      try { await core?.freezeAndDrain(true); await box?.flushed() } catch (error) { failures.push(error) }
+      try { await core?.freezeAndDrain(true); await box?.flushed(); await messaging?.flushed() } catch (error) { failures.push(error) }
       const verified = await Promise.allSettled([
         Promise.resolve().then(() => core?.verifyDischarged()),
       ])
@@ -263,6 +269,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const servedCore = core
     const outboxes = createOutboxStore(root), offers = createOfferStore()
     const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
+    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, core, outboxes, names, hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event) })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)
@@ -276,11 +283,12 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       if (typeof value.waitMs !== "number" || !Number.isInteger(value.waitMs) || value.waitMs < 0 || value.waitMs > 8000) bridgeError("UNSUPPORTED_CAPABILITY")
       return { revision: await servedCore.changed(after, value.waitMs as number) }
     })
-    bridge.register(["live-request"], async ({ payload }) => {
+    bridge.register(["live-request"], async ({ payload, context }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)
       if (DELEGATION_OPS.includes(String(value.op))) return delegationReply(String(value.op), value, servedBox, servedCore, offers)
       if (NAME_OPS.includes(String(value.op))) return answerIndex(value, { handlerGeneration: options.generation, index: agentIndex, store: names, live: () => servedCore.liveAgents().map(agent => agent.agentId) })
+      if (MESSAGE_OPS.includes(String(value.op))) return servedMessaging.answer(value, context)
       if (!["excerpt", "permissions", "decide"].includes(String(value.op))) bridgeError("UNSUPPORTED_CAPABILITY")
       return dispatchRequest({ ...value, protocol: REQUEST_PROTOCOL, requestId: randomUUID() })
     })
@@ -349,6 +357,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     coordinatorTimer = setInterval(() => {
       try { delegation.tick() } catch {}
       try { servedNames.tick() } catch {}
+      try { servedMessaging.tick() } catch {}
     }, 60000)
     coordinatorTimer.unref()
     const tableCore = core
@@ -380,7 +389,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     await writeHandlerRecord(options.recordPath, current)
     if (!isDeepStrictEqual(await readHandlerRecord(options.recordPath), current)) throw new Error("Handler readiness record changed")
     checkStartup()
-    shutdown = { record: current, state, closeAfterReply: close, agents: core, flush: () => servedBox.flushed() }
+    shutdown = { record: current, state, closeAfterReply: close, agents: core, flush: async () => { await servedBox.flushed(); await servedMessaging.flushed() } }
     state.phase = "ready"
     const readyRecord = current, owned = { root: options.paths.runtimeRoot, generation: options.generation, record: () => readyRecord, server, adapter: options.adapter }
     let checking = false
@@ -398,6 +407,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     ownershipTimer.unref()
     void core?.resumeHandoff(destinationEnvironment(process.env)).catch(() => undefined)
     stopWatch = servedBox.watch()
+    stopMessaging = servedMessaging.watch()
     void servedBox.sweep().catch(() => undefined)
     await sendStatus(options.status, { type: "ready", generation: options.generation }).catch(() => undefined)
     options.status.destroy()
