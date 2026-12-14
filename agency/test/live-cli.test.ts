@@ -12,6 +12,7 @@ import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER } from "../src/live/errors.js"
 import { ONLY_SELF } from "../src/names/naming.js"
 import { createNameStore, NAME_RULE } from "../src/names/store.js"
 import { BAD_CALLER, OUTSIDE_AGENT, PRE_MESSAGES_HANDLER } from "../src/messaging/model.js"
+import { createRecords } from "../src/messaging/records.js"
 import { until } from "./control-support.js"
 
 type Fixture = Awaited<ReturnType<typeof liveHandlerFixture>>
@@ -151,6 +152,17 @@ test("with no Handler running, the CLI resolves names from the names file and fo
   await f.verifyZeroSurvivors()
 })
 
+test("agy forget with no Handler running marks the agent's messages to be closed", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f, async () => { throw new Error("automatic startup forbidden") }), { agentId } = await f.start()
+  await f.prompt(agentId, "hello")
+  await f.stopHandler()
+  const forgotten = await run(["forget", agentId])
+  assert.deepEqual([forgotten.code, forgotten.reply.result], [0, { state: "forgotten", agentId }])
+  assert.deepEqual(await createRecords(f.paths.persistentRoot).forgotten(), [agentId])
+  await f.verifyZeroSurvivors()
+})
+
 test("a Handler that predates names is reported with the restart step", async t => {
   withoutAgentId(t)
   const f = await liveHandlerFixture(t)
@@ -190,6 +202,26 @@ test("agy send, reply and messages work inside an Agency agent on one Handler", 
   process.env.AGENCY_AGENT_ID = "not-an-agent"
   const badCaller = await run(["messages"])
   assert.deepEqual([badCaller.code, badCaller.reply.error.code, badCaller.reply.error.message], [64, "INVALID", BAD_CALLER])
+  await f.verifyZeroSurvivors()
+})
+
+test("agy forget on a running Handler closes the forgotten sender's open messages", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f), a = (await f.start()).agentId, b = (await f.start()).agentId
+  process.env.AGENCY_AGENT_ID = a
+  const { messageId } = (await run(["send", b], "held")).reply.result as { messageId: string }
+  const records = createRecords(f.paths.persistentRoot)
+  await until(async () => (await records.received.get(messageId))?.state === "working" ? true : undefined, 15000)
+  process.env.AGENCY_AGENT_ID = b
+  assert.equal((await run(["reply", messageId.slice(0, 8)], "progress")).code, 0)
+  await f.releasePrompts()
+  await until(async () => (await records.received.get(messageId))?.state === "open" && (await f.agents()).every(row => row.live?.activity === "idle") ? true : undefined, 15000)
+  delete process.env.AGENCY_AGENT_ID
+  assert.equal((await run(["stop", a])).code, 0)
+  assert.deepEqual((await run(["forget", a])).reply.result, { state: "forgotten", agentId: a })
+  assert.equal(await records.sent.get(messageId), null)
+  await until(async () => (await records.received.get(messageId))?.closedReason === "gone" ? true : undefined, 15000)
+  assert.deepEqual(await records.forgotten(), [])
   await f.verifyZeroSurvivors()
 })
 

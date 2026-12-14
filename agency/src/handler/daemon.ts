@@ -59,6 +59,7 @@ import { unwrapReply } from "../delegation/reply.js"
 import { createMessaging, type Messaging } from "../messaging/service.js"
 import { MESSAGE_OPS } from "../messaging/ops.js"
 import { UNAVAILABLE_MESSAGING } from "../messaging/model.js"
+import { markForgotten } from "../messaging/records.js"
 import { hostname } from "node:os"
 
 export type HandlerOptions = {
@@ -260,7 +261,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     if (await agentIndex.migrated()) void migrate()
     else await migrate()
     checkStartup()
-    core = createLiveCore({ context: launchContext, contracts: options.launchContracts ?? productionLaunchContracts(), index: agentIndex, names, homes: defaultHomes(), events, released: agentId => naming?.release(agentId) ?? Promise.resolve() }, { ...options.liveDependencies, ...(options.warmModels ? { warmModels: true } : {}) })
+    core = createLiveCore({ context: launchContext, contracts: options.launchContracts ?? productionLaunchContracts(), index: agentIndex, names, homes: defaultHomes(), events, released: agentId => naming?.release(agentId) ?? Promise.resolve(), onForget: agentId => messaging ? messaging.forgotten(agentId) : markForgotten(root, agentId) }, { ...options.liveDependencies, ...(options.warmModels ? { warmModels: true } : {}) })
     await core.initialize()
     await core.loadHandoff()
     checkStartup()

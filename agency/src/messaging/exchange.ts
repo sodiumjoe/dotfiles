@@ -15,7 +15,7 @@ export type Exchange = {
   blocked(item: MessageItem): Promise<boolean>
   withdraw(messageId: string, kinds: ItemKind[]): Promise<void>
   respond(record: ReceivedRecord, reply: { text: string; final: boolean; status: ReplyStatus; stopReason: string | null }): Promise<number>
-  failSender(messageId: string, reason: string): Promise<void>
+  failSender(messageId: string, reason: string, outcome?: "failed" | "expired"): Promise<void>
   empty(): Promise<boolean>
   flushed(): Promise<void>
 }
@@ -137,13 +137,13 @@ export function createExchange(input: ExchangeInput): Exchange {
     return storeClose(item, from)
   }
 
-  async function failNow(messageId: string, reason: string): Promise<void> {
+  async function failNow(messageId: string, reason: string, outcome: "failed" | "expired" = "failed"): Promise<void> {
     const sent = await records.sent.get(messageId)
     if (sent && sent.state !== "closed" && !await records.tombstones.has("sent", messageId)) {
       const at = stamp()
       const item: MessageItem = { key: { senderHostId: hostId, senderAgentId: sent.senderAgentId, messageId, kind: "reply", n: sent.replies + 1 }, receiver: { hostId: sent.to.hostId, agentId: sent.to.agentId }, seq: 0, createdAt: at, hop: sent.hop, nonce: newNonce(reason), text: reason, final: true, status: "failed", stopReason: null, dropped: 0, count: 0 }
       await queues.inbox.add(sent.senderAgentId, item, { name: sent.to.name, host: sent.to.host })
-      await records.sent.update(messageId, value => { value.state = "closed"; value.outcome = "failed"; value.activityAt = at })
+      await records.sent.update(messageId, value => { value.state = "closed"; value.outcome = outcome; value.activityAt = at })
     }
     await records.tombstones.add("sent", messageId)
     input.changed()
@@ -269,7 +269,7 @@ export function createExchange(input: ExchangeInput): Exchange {
       input.changed()
       return n
     }),
-    failSender: (messageId, reason) => queued(() => failNow(messageId, reason)),
+    failSender: (messageId, reason, outcome) => queued(() => failNow(messageId, reason, outcome)),
     empty: async () => {
       if (!await queues.empty()) return false
       const open = (value: { state: string }): boolean => value.state !== "closed"

@@ -11,12 +11,13 @@ import { createMessageCommands, type MessageCommands } from "./commands.js"
 import { createDelivery } from "./delivery.js"
 import { createExchange, type Exchange } from "./exchange.js"
 import { createHandling } from "./handling.js"
+import { createLifecycle } from "./lifecycle.js"
 import { unreachable, type FromLabel } from "./model.js"
 import { answerMessageOp } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
-import { createRecords, type Records } from "./records.js"
+import { createRecords, markForgotten, type Records } from "./records.js"
 
-export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; flushed(): Promise<void> }
+export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; forgotten(agentId: string): Promise<void>; removed(hostIds: string[]): Promise<void>; flushed(): Promise<void> }
 export type MessagingInput = {
   root: string
   hostId: string
@@ -51,6 +52,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     ...(log ? { log } : {}),
   })
   const handling = createHandling({ core, records, exchange, now, ...(log ? { log } : {}) })
+  const lifecycle = createLifecycle({ hostId: input.hostId, records, queues, exchange, now, ...(log ? { log } : {}) })
   const commands = createMessageCommands({
     hostId: input.hostId, core, records, queues, exchange, outboxes: input.outboxes, now,
     resolve: (target, scope) => input.resolve(target, scope),
@@ -66,6 +68,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     held: agentId => handling.held(agentId),
     ...(log ? { log } : {}),
   })
+  let ticking: Promise<void> = Promise.resolve()
   const step = async (restores: boolean): Promise<void> => {
     try { await exchange.moveLocal() } catch (error) { log?.({ type: "message_move_failed", message: errorText(error) }) }
     await delivery.run({ restores })
@@ -81,6 +84,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     watch() {
       let watching = true
       void (async () => {
+        try { await lifecycle.start() } catch (error) { log?.({ type: "message_lifecycle_failed", message: errorText(error) }) }
         try { await handling.startup() } catch (error) { log?.({ type: "message_handling_failed", message: errorText(error) }) }
         await delivery.start()
         let after: string | null = null
@@ -92,8 +96,21 @@ export function createMessaging(input: MessagingInput): Messaging {
       })()
       return () => { watching = false; handling.close() }
     },
-    tick() { void step(true) },
+    tick() {
+      ticking = (async () => {
+        try { await lifecycle.tick() } catch (error) { log?.({ type: "message_lifecycle_failed", message: errorText(error) }) }
+        await step(true)
+      })()
+    },
+    async forgotten(agentId) {
+      await markForgotten(input.root, agentId)
+      await lifecycle.forgotten(agentId)
+      await records.clearForgotten([agentId])
+      core.touch()
+    },
+    removed: hostIds => lifecycle.removed(hostIds),
     async flushed() {
+      await ticking
       await handling.flushed()
       await delivery.idle()
       await exchange.flushed()

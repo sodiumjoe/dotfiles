@@ -12,6 +12,7 @@ import { readEventLog } from "../handler/event-log.js"
 import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER, RequestError, requestFailure, type RequestCode } from "../live/errors.js"
 import { REQUEST_PROTOCOL, type LiveOperation, type LiveResult } from "../live/protocol.js"
 import { BAD_CALLER, BAD_MESSAGE_REF, EMPTY_TEXT, MESSAGE_TEXT_BYTES, OUTSIDE_AGENT, PRE_MESSAGES_HANDLER, TEXT_TOO_LARGE, UNAVAILABLE_MESSAGING } from "../messaging/model.js"
+import { markForgotten } from "../messaging/records.js"
 import { createRoster, withNames } from "../live/roster.js"
 import { createLiveTable } from "../live/state.js"
 import { resolveStored } from "../names/naming.js"
@@ -153,6 +154,7 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       const row = await roster.row(table, agentId), stored = await names.list()
       if (!row && !(op === "forget" && stored.has(agentId))) throw new RequestError("NOT_FOUND", "agent " + agentId + " is not known on this host")
       if (op === "stop") return { state: "agent", agent: withNames([row!], stored)[0]! }
+      await markForgotten(env.paths.persistentRoot, agentId)
       await index.remove(agentId)
       await names.set(agentId, null)
       return { state: "forgotten", agentId }
