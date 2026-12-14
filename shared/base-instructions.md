@@ -51,3 +51,7 @@ Git branch prefix is `moon/`. Do not use `$(whoami)` or shell username — the d
 ## File References
 
 When referring to local files, use plain repo-relative `path:line` references, e.g. `frontend/tsdep/src/commands/move-type.ts:362`. Do not use markdown file links for local file references. If a readable label helps, use `MovePlanningContext - frontend/tsdep/src/commands/move-type.ts:362`.
+
+## Agency agents
+
+`agy prompt` reaches agents on the same machine and blocks until the turn ends. `agy send` reaches any Agency agent on any host by name or ID, and its replies come back later as new messages labelled `[Agency message …]`. `agy delegate` starts a new child agent on a pool box. Use the `agency-messaging` and `agency-delegation` skills for details.
