@@ -320,6 +320,21 @@ describe("Agency child permission prompts", function()
         assert.is_true(vim.tbl_contains(drawn.body, "not your message"))
     end)
 
+    it("reads the message capability from the session's own client without looking up the shared instance", function()
+        declare(true)
+        local Instances = require("agentic.acp.agent_instance")
+        local native, lookups = Instances.get_instance, 0
+        Instances.get_instance = function(...)
+            lookups = lookups + 1
+            return native(...)
+        end
+        local ok, err = pcall(push, { message(1) })
+        Instances.get_instance = native
+        assert(ok, err)
+        assert.is_not_nil(find("message 7f3e9a1c · hubble · laptop · Run query"))
+        assert.are.equal(0, lookups)
+    end)
+
     it("keeps a message's overflow line apart from a child's", function()
         declare(true)
         push({}, { more = { { childId = CHILD, box = BOX, count = 2 }, { childId = CHILD, box = "laptop", count = 3, messageId = MESSAGE } } })

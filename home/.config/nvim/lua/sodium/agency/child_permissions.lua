@@ -15,9 +15,9 @@ local function list(value)
     return type(value) == "table" and value or {}
 end
 
-local function messages_allowed()
-    local client = require("agentic.acp.agent_instance").get_instance("agency")
-    return client ~= nil and vim.tbl_get(client, "capabilities", "_meta", "agency", "messagePermissions") == true
+local function messages_allowed(manager)
+    local client = manager.agent
+    return type(client) == "table" and vim.tbl_get(client, "capabilities", "_meta", "agency", "messagePermissions") == true
 end
 
 local function shown(entry, messages)
@@ -194,7 +194,7 @@ function M.render(manager)
     manager._agency_child_live = manager._agency_child_live or {}
     manager._agency_child_answered = manager._agency_child_answered or {}
     manager._agency_child_more = manager._agency_child_more or {}
-    local messages = messages_allowed()
+    local messages = messages_allowed(manager)
     render_offers(manager, set, messages)
     render_more(manager, set, messages)
 end
