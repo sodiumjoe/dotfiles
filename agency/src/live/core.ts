@@ -68,6 +68,7 @@ export type LiveCore = {
   detachEditor(connectionId: string, target?: AgentTuple, token?: string): void
   attachPermissions(target: AgentTuple, client: PermissionClient, current?: () => boolean): Promise<void>
   detachPermissions(connectionId: string, target?: AgentTuple): void
+  messageEditors(agentId: string): number
   permissionDecision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   submitAcp(target: AgentTuple, request: AcpSubmissionRequest, beforeAccepted?: () => Promise<void>): Promise<SubmissionReceipt>
   delivering<T>(agentId: string, run: () => Promise<T>): Promise<T>
@@ -400,6 +401,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     detachEditor(connectionId, target, token) { for (const agent of table.all()) if (!target || agent.agentId === target.agentId && agent.tuple.providerGeneration === target.providerGeneration) agent.editor?.detach(connectionId, token) },
     async attachPermissions(target, client, current) { bound(target); if (current && !current()) throw new AgentError("STALE_ATTACHMENT"); broker.attach(target, client); table.touch() },
     detachPermissions: (connectionId, target) => { broker.detach(connectionId, target); table.touch() },
+    messageEditors(agentId) { const agent = table.get(agentId); return agent?.phase === "ready" ? broker.messageAttached(agent.tuple) : 0 },
     permissionDecision: (connectionId, requestId, result) => broker.decision(connectionId, requestId, result),
     async submitAcp(target, request, beforeAccepted) { return bound(target).turns!.submitAcp(request, beforeAccepted) },
     delivering: (agentId, run) => chained(deliveries, id(agentId), run),

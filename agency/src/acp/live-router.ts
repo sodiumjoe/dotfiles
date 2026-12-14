@@ -32,7 +32,7 @@ export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObjec
 
 export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
   const { core } = input, bindings = new Map<string, Binding>(), pending = new Map<RpcId, symbol>(), loads = new Map<string, symbol>()
-  let initialized = false, closed = false, prompts = false
+  let initialized = false, closed = false, prompts = false, messagePrompts = false
   const send = (frame: JsonObject): void => { if (!closed) input.send(frame) }
   const notify = (method: string, params: JsonObject, meta?: JsonObject): void => send({ jsonrpc: "2.0", method, params, ...(meta ? { _meta: meta } : {}) })
   const state = (sessionId: string, binding: Binding, configuration = false, submission?: { submissionId: string; state: string }): void => notify("agency/session_state", json({ sessionId, binding: binding.target, turnId: binding.turnId, state: binding.invalid ? "unavailable" : binding.turnId ? "running" : "idle", ...(submission ? { submissionId: submission.submissionId, submissionState: submission.state } : {}), ...(configuration ? { configuration: binding.configuration } : {}) }))
@@ -112,7 +112,7 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
         else configuration(value)
       }
       checkBinding(sessionId, binding)
-      await core.attachPermissions(target, { connectionId: input.connectionId, send, prompts }, () => current(sessionId, binding))
+      await core.attachPermissions(target, { connectionId: input.connectionId, send, prompts, messages: messagePrompts }, () => current(sessionId, binding))
       checkBinding(sessionId, binding)
       if (prompts && input.offers) { binding.offered = true; childPermissions(sessionId, binding, null) }
       const native = observed.native, result = { ...native.result }
@@ -133,7 +133,9 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       checked(() => { if (params.protocolVersion !== 1) throw new Error(); object(params.clientCapabilities ?? {}) })
       const capabilities = await core.acpCapabilities()
       initialized = true
-      prompts = field(field(field(params.clientCapabilities, "_meta"), "agency"), "childPermissions") === true
+      const agency = field(field(params.clientCapabilities, "_meta"), "agency")
+      prompts = field(agency, "childPermissions") === true
+      messagePrompts = field(agency, "messagePermissions") === true
       return { protocolVersion: 1, agentCapabilities: capabilities, authMethods: [], agentInfo: { name: "agency", version: "1" } }
     }
     if (!initialized) throw new AcpError(-32600, "Initialize required")

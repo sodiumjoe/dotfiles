@@ -6,6 +6,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { beta, gamma, own, replyItem, requestItem } from "./messaging-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
+import { createOfferStore } from "../src/delegation/offer-store.js"
 import type { OutboxStore } from "../src/delegation/outbox.js"
 import type { HostRole } from "../src/hosts/role.js"
 import type { LiveCore } from "../src/live/core.js"
@@ -72,7 +73,7 @@ async function service(t: TestContext, role: HostRole, options: { relay?: Relay;
   const names = { list: async () => new Map<string, string>() } as unknown as NameStore
   const far = (): AgentAddress => ({ agentId: randomUUID(), hostId: gamma, host: "gamma", name: null })
   let target = far()
-  const messaging = createMessaging({ root, hostId: role === "hub" ? own : beta, generation: randomUUID(), core, outboxes, names, hostLabel: async () => "beta", resolve: async () => target, environment: () => ({}) as never, stopping: () => false,
+  const messaging = createMessaging({ root, hostId: role === "hub" ? own : beta, generation: randomUUID(), core, outboxes, offers: createOfferStore(), names, hostLabel: async () => "beta", resolve: async () => target, environment: () => ({}) as never, stopping: () => false,
     role: async () => role, ...(options.relay ? { relay: { ...options.relay, identified: () => true } } : {}), ...(options.forward ? { forward: options.forward } : {}) })
   t.after(() => messaging.flushed())
   const send = () => { target = far(); return messaging.commands.send(A, target.agentId, "hello") }

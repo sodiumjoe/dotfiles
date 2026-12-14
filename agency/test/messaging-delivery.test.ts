@@ -16,9 +16,11 @@ import { AgentError } from "../src/agent/types.js"
 import type { LiveCore } from "../src/live/core.js"
 import type { LiveAgent } from "../src/live/state.js"
 import { RequestError } from "../src/live/errors.js"
+import { createOfferStore } from "../src/delegation/offer-store.js"
+import type { ParentOffer } from "../src/delegation/offers.js"
 import { createDelivery } from "../src/messaging/delivery.js"
 import { createExchange } from "../src/messaging/exchange.js"
-import { TURN_INTERRUPTED, requestPrompt, restoreFailed, type FromLabel, type MessageItem } from "../src/messaging/model.js"
+import { APPROVAL_HOLD_MS, TURN_INTERRUPTED, approvalPrompt, replyPrompt, requestPrompt, restoreFailed, type FromLabel, type MessageItem } from "../src/messaging/model.js"
 import { createQueues } from "../src/messaging/queues.js"
 import { createRecords } from "../src/messaging/records.js"
 
@@ -142,7 +144,7 @@ async function unit(t: TestContext) {
   const agents = new Map<string, FakeAgent>(), indexed = new Set<string>(), events: ({ type: string } & Record<string, unknown>)[] = []
   const submits: Array<{ agentId: string; submissionId: string; text: string }> = [], restores: string[] = [], refusals: unknown[] = []
   let restoreError: unknown = null
-  const own = "f".repeat(64)
+  const own = "f".repeat(64), offers = createOfferStore(), editors = new Map<string, number>(), pass = { through: false }
   const live = (agentId: string, providerGeneration: string = randomUUID()): FakeAgent => {
     const agent: FakeAgent = { agentId, phase: "ready", tuple: { agentId, handlerGeneration: randomUUID(), providerGeneration }, activity: "idle", receipts: new Set() }
     agents.set(agentId, agent)
@@ -151,7 +153,8 @@ async function unit(t: TestContext) {
   const chains = new Map<string, Promise<unknown>>()
   const core = {
     liveAgents: () => [...agents.values()].map(agent => ({ ...agent, turns: { inspect: (id: string) => agent.receipts.has(id) ? { submissionId: id } : null } })) as unknown as LiveAgent[],
-    liveRows: () => [...agents.values()].map(agent => ({ agentId: agent.agentId, live: { activity: agent.activity } })),
+    liveRows: () => [...agents.values()].map(agent => ({ agentId: agent.agentId, live: { activity: agent.activity, promptEditors: 1 } })),
+    messageEditors: (agentId: string) => editors.get(agentId) ?? 0,
     submitAcp: async (tuple: { agentId: string }, request: { submissionId: string; prompt: Array<{ text: string }> }) => {
       if (refusals.length) throw refusals.shift()
       const agent = agents.get(tuple.agentId)!
@@ -172,8 +175,8 @@ async function unit(t: TestContext) {
     },
   } as unknown as LiveCore
   const exchange = createExchange({ hostId: own, records, queues, restorable: async agentId => agents.has(agentId) || indexed.has(agentId), known: async agentId => agents.has(agentId) || indexed.has(agentId), child: async () => false, label: async () => ({ name: null, host: "laptop" }), hostLabel: async () => "laptop", now: () => clock.now, changed: () => undefined })
-  const delivery = createDelivery({ core, records, queues, exchange, environment: () => ({}), stopping: () => false, now: () => clock.now, log: event => { events.push(event) } })
-  return { root, clock, records, queues, exchange, delivery, agents, indexed, events, submits, restores, refusals, live, own, failRestore: (error: unknown) => { restoreError = error } }
+  const delivery = createDelivery({ core, records, queues, exchange, offers, passThrough: () => pass.through, environment: () => ({}), stopping: () => false, now: () => clock.now, log: event => { events.push(event) } })
+  return { root, clock, records, queues, exchange, delivery, agents, indexed, events, submits, restores, refusals, live, own, offers, editors, pass, failRestore: (error: unknown) => { restoreError = error } }
 }
 
 type Unit = Awaited<ReturnType<typeof unit>>
@@ -262,4 +265,85 @@ test("a target whose session file is gone gets its request closed with a failed 
   const record = await w.records.received.get(item.key.messageId)
   assert.equal(record?.state, "closed")
   assert.equal(record?.closedReason, "failed")
+})
+
+const RECEIVER: FromLabel = { name: "hubble", host: "beta" }
+let offerSeq = 0
+
+async function approvals(t: TestContext) {
+  const w = await unit(t), sender = randomUUID(), receiver = randomUUID(), messageId = randomUUID()
+  w.live(sender)
+  await w.records.sent.put(sentRecord({ messageId, senderAgentId: sender, to: { agentId: receiver, hostId: beta, host: "beta", name: null }, state: "accepted" }))
+  const item = (kind: "approval" | "reply", n: number): MessageItem => messageItem(kind, { sender: { hostId: w.own, agentId: sender }, receiver: { agentId: receiver }, messageId, n, count: n }, w.own, beta)
+  const offer = (): ParentOffer => ({ ref: { hostId: beta, target: { agentId: receiver, handlerGeneration: randomUUID(), providerGeneration: randomUUID() }, permissionId: randomUUID(), revision: 1 }, title: "Run query", summary: "", options: [], originCwd: "/", toolCallId: "call", kind: null, childId: receiver, box: "beta", messageId } as ParentOffer)
+  const pushed = (offers: ParentOffer[]) => { w.offers.apply({ parentAgentId: sender, generation: randomUUID(), seq: ++offerSeq, offers, more: [] }) }
+  const store = async (value: MessageItem) => assert.deepEqual(await w.exchange.store(value, RECEIVER), { state: "stored", reason: null })
+  const inbox = async () => (await w.queues.inbox.list(sender)).map(entry => [entry.item.key.kind, entry.item.key.n])
+  return { w, sender, item, offer, pushed, store, inbox }
+}
+
+test("a needs-approval notice is held while a prompt editor shows the sender, dropped once answered, and sent after the hold", async t => {
+  const { w, sender, item, offer, pushed, store, inbox } = await approvals(t)
+  w.pass.through = true
+  w.editors.set(sender, 1)
+  pushed([offer()])
+  await store(item("approval", 1))
+  await w.delivery.run()
+  assert.equal(w.submits.length, 0)
+  assert.deepEqual(await inbox(), [["approval", 1]])
+  w.clock.now += APPROVAL_HOLD_MS - 1000
+  await w.delivery.run()
+  assert.equal(w.submits.length, 0)
+  pushed([])
+  w.clock.now += 2000
+  await w.delivery.run()
+  assert.equal(w.submits.length, 0)
+  assert.deepEqual(await inbox(), [])
+  pushed([offer()])
+  const second = item("approval", 2)
+  await store(second)
+  await w.delivery.run()
+  assert.equal(w.submits.length, 0)
+  w.clock.now += APPROVAL_HOLD_MS
+  await w.delivery.run()
+  assert.deepEqual(w.submits.map(value => value.text), [approvalPrompt(second, RECEIVER)])
+  assert.deepEqual(await inbox(), [])
+})
+
+test("a held notice does not block a later reply and is dropped when that reply is delivered", async t => {
+  const { w, sender, item, offer, pushed, store, inbox } = await approvals(t)
+  w.pass.through = true
+  w.editors.set(sender, 1)
+  pushed([offer()])
+  await store(item("approval", 1))
+  await w.delivery.run()
+  assert.deepEqual(await inbox(), [["approval", 1]])
+  const reply = item("reply", 1)
+  await store(reply)
+  await w.delivery.run()
+  assert.deepEqual(w.submits.map(value => value.text), [replyPrompt(reply, RECEIVER)])
+  assert.deepEqual(await inbox(), [])
+  w.clock.now += APPROVAL_HOLD_MS
+  await w.delivery.run()
+  assert.equal(w.submits.length, 1)
+})
+
+test("without pass-through a notice is delivered at once", async t => {
+  const { w, sender, item, store, inbox } = await approvals(t)
+  w.editors.set(sender, 1)
+  const notice = item("approval", 1)
+  await store(notice)
+  await w.delivery.run()
+  assert.deepEqual(w.submits.map(value => value.text), [approvalPrompt(notice, RECEIVER)])
+  assert.deepEqual(await inbox(), [])
+})
+
+test("an editor that cannot draw message prompts does not hold a notice", async t => {
+  const { w, item, store, inbox } = await approvals(t)
+  w.pass.through = true
+  const notice = item("approval", 1)
+  await store(notice)
+  await w.delivery.run()
+  assert.deepEqual(w.submits.map(value => value.text), [approvalPrompt(notice, RECEIVER)])
+  assert.deepEqual(await inbox(), [])
 })

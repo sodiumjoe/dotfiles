@@ -108,3 +108,18 @@ test("clearing the store sends the reason to bound editors", async () => {
   offers.clear("withdrawn: lost connection to the laptop")
   assert.deepEqual(e.pushes().at(-1), { sessionId: "agency:" + parent, binding: { agentId: parent, handlerGeneration, providerGeneration: parent }, offers: [], more: [], reason: "withdrawn: lost connection to the laptop" })
 })
+
+test("an editor declares message permissions only with a true messagePermissions flag", async () => {
+  const declared = async (agency: unknown): Promise<[boolean | undefined, boolean | undefined]> => {
+    const clients: PermissionClient[] = [], frames: JsonObject[] = [], agentId = randomUUID()
+    const router = createLiveRouter({ core: stubCore([agentId], clients), connectionId: randomUUID(), send: frame => frames.push(frame) })
+    await router.receive({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: { _meta: { agency } } } as JsonObject })
+    await router.receive({ jsonrpc: "2.0", id: 2, method: "session/load", params: { sessionId: "agency:" + agentId, cwd: "/work", mcpServers: [] } })
+    router.close()
+    return [clients[0]!.prompts, clients[0]!.messages]
+  }
+  assert.deepEqual(await declared({ childPermissions: true, messagePermissions: true }), [true, true])
+  assert.deepEqual(await declared({ childPermissions: true }), [true, false])
+  assert.deepEqual(await declared({ childPermissions: true, messagePermissions: "yes" }), [true, false])
+  assert.deepEqual(await declared("yes"), [false, false])
+})

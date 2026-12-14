@@ -1,9 +1,10 @@
 import type { LaunchEnvironment } from "../agent/environment.js"
+import type { OfferStore } from "../delegation/offer-store.js"
 import type { LiveCore } from "../live/core.js"
 import { RequestError } from "../live/errors.js"
 import type { LiveAgent } from "../live/state.js"
 import type { Exchange } from "./exchange.js"
-import { TURN_INTERRUPTED, approvalPrompt, expiredPrompt, replyPrompt, requestPrompt, restoreFailed } from "./model.js"
+import { APPROVAL_HOLD_MS, TURN_INTERRUPTED, approvalPrompt, expiredPrompt, keyString, replyPrompt, requestPrompt, restoreFailed } from "./model.js"
 import type { InboxEntry, Queues } from "./queues.js"
 import type { Records } from "./records.js"
 
@@ -13,6 +14,9 @@ export type DeliveryInput = {
   records: Records
   queues: Queues
   exchange: Exchange
+  offers: OfferStore
+  passThrough(): boolean
+  holdMs?: number
   environment(): LaunchEnvironment
   stopping(): boolean
   beforeSubmit?(agent: LiveAgent, entry: InboxEntry): void
@@ -24,6 +28,7 @@ export type DeliveryInput = {
 
 type Mode = { restores: boolean; startup: boolean }
 type Attempt = "accepted" | "gone" | "held"
+type Hold = "wait" | "drop" | "deliver"
 
 const BACKOFF_MS = 60000, BACKOFF_LIMIT_MS = 900000
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error)).slice(0, 512)
@@ -42,9 +47,9 @@ function promptOf(entry: InboxEntry): string | null {
 
 export function createDelivery(input: DeliveryInput): Delivery {
   const { core, records, queues, exchange } = input
-  const now = input.now ?? Date.now
+  const now = input.now ?? Date.now, holdMs = input.holdMs ?? APPROVAL_HOLD_MS
   const stamp = (): string => new Date(now()).toISOString()
-  const backoff = new Map<string, { failures: number; until: number }>()
+  const backoff = new Map<string, { failures: number; until: number }>(), holding = new Map<string, Set<string>>()
   let flight: Promise<void> | null = null, queued: { mode: Mode; promise: Promise<void> } | null = null
 
   const liveAgent = (agentId: string): LiveAgent | undefined => core.liveAgents().find(agent => agent.agentId === agentId)
@@ -54,6 +59,36 @@ export function createDelivery(input: DeliveryInput): Delivery {
   async function leave(agentId: string, entry: InboxEntry): Promise<void> {
     if (closing(entry)) await records.sent.remove(entry.item.key.messageId)
     await queues.inbox.remove(agentId, [entry.item.key])
+  }
+
+  const carried = (agentId: string, messageId: string): boolean => {
+    const set = input.offers.get(agentId)
+    return !!set && [...set.offers, ...set.more].some(offer => (offer as { messageId?: unknown }).messageId === messageId)
+  }
+
+  function hold(agentId: string, entry: InboxEntry): Hold {
+    const name = keyString(entry.item.key), held = holding.get(agentId), through = input.passThrough()
+    if (through && core.messageEditors(agentId) > 0 && now() - Date.parse(entry.at) < holdMs) {
+      if (held) held.add(name)
+      else holding.set(agentId, new Set([name]))
+      return "wait"
+    }
+    if (!held?.has(name)) return "deliver"
+    return through && !carried(agentId, entry.item.key.messageId) ? "drop" : "deliver"
+  }
+
+  function prune(agentId: string, entries: InboxEntry[]): void {
+    const held = holding.get(agentId)
+    if (!held) return
+    const present = new Set(entries.map(entry => keyString(entry.item.key)))
+    for (const name of held) if (!present.has(name)) held.delete(name)
+    if (held.size === 0) holding.delete(agentId)
+  }
+
+  async function supersede(agentId: string, entry: InboxEntry): Promise<void> {
+    const { messageId } = entry.item.key
+    const earlier = (await queues.inbox.list(agentId)).filter(other => other.item.key.kind === "approval" && other.item.key.messageId === messageId && other.state === "waiting" && other.arrived < entry.arrived)
+    if (earlier.length > 0) await queues.inbox.remove(agentId, earlier.map(other => other.item.key))
   }
 
   async function accept(agentId: string, entry: InboxEntry): Promise<void> {
@@ -68,6 +103,7 @@ export function createDelivery(input: DeliveryInput): Delivery {
       })
     }
     await leave(agentId, entry)
+    await supersede(agentId, entry)
     input.delivered?.(agentId, entry)
   }
 
@@ -152,8 +188,19 @@ export function createDelivery(input: DeliveryInput): Delivery {
   async function chain(agentId: string, mode: Mode, awaiting: boolean): Promise<void> {
     for (const entry of await queues.inbox.list(agentId)) if (entry.state === "submitting") await settle(agentId, entry, mode)
     if (awaiting) return
-    for (const entry of await queues.inbox.list(agentId)) {
+    const entries = await queues.inbox.list(agentId)
+    prune(agentId, entries)
+    for (const entry of entries) {
       if (input.stopping() || entry.state !== "waiting") return
+      if (entry.item.key.kind === "approval") {
+        const verdict = hold(agentId, entry)
+        if (verdict === "wait") continue
+        if (verdict === "drop") {
+          input.log?.({ type: "message_notice_dropped", agentId, ...describe(entry) })
+          await leave(agentId, entry)
+          continue
+        }
+      }
       if (!await deliver(agentId, entry, mode)) return
     }
   }
@@ -161,6 +208,7 @@ export function createDelivery(input: DeliveryInput): Delivery {
   async function pass(mode: Mode): Promise<void> {
     if (input.stopping()) return
     const agentIds = await queues.inbox.agents()
+    for (const agentId of holding.keys()) if (!agentIds.includes(agentId)) holding.delete(agentId)
     if (agentIds.length === 0) return
     const awaiting = new Set((await records.received.list()).filter(record => record.state === "awaiting").map(record => record.receiverAgentId))
     await Promise.all(agentIds.map(agentId => chain(agentId, mode, awaiting.has(agentId)).catch(error => input.log?.({ type: "message_delivery_failed", agentId, message: errorText(error) }))))

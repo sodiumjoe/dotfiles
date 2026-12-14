@@ -278,7 +278,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const role = createHostRole({ root, enrolled: async () => (await inventory.list()).length })
     let mover: Mover | undefined
     const hubRole = async (): Promise<boolean> => await role.role() === "hub"
-    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, generation: options.generation, core, outboxes, names, identify: context => context.source === "peer" && relay.identify(context.peer), hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
+    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, generation: options.generation, core, outboxes, offers, names, identify: context => context.source === "peer" && relay.identify(context.peer), hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
       resolve: (target, scope) => naming ? naming.resolve(target, scope) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event),
       role: () => role.role(),
       forward: item => mover ? mover.forward(item, options.paths.hostKey) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)),

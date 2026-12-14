@@ -109,6 +109,7 @@ export function createHandling(input: HandlingInput): Handling {
         value.repliedInTurn = false
         value.activityAt = at
       })
+      core.touch()
     })
   }
 

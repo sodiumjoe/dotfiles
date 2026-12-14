@@ -15,6 +15,7 @@ export type Exchange = {
   blocked(item: MessageItem): Promise<boolean>
   withdraw(messageId: string, kinds: ItemKind[]): Promise<void>
   respond(record: ReceivedRecord, reply: { text: string; final: boolean; status: ReplyStatus; stopReason: string | null }): Promise<number>
+  notice(record: ReceivedRecord, count: number): Promise<void>
   failSender(messageId: string, reason: string, outcome?: "failed" | "expired"): Promise<void>
   empty(): Promise<boolean>
   flushed(): Promise<void>
@@ -268,6 +269,13 @@ export function createExchange(input: ExchangeInput): Exchange {
       if (reply.final) await records.tombstones.add("received", current.messageId)
       input.changed()
       return n
+    }),
+    notice: (record, count) => queued(async () => {
+      if ((await records.received.get(record.messageId))?.state === "closed") return
+      await queues.outbox.add({ key: { senderHostId: record.sender.hostId, senderAgentId: record.sender.agentId, messageId: record.messageId, kind: "approval", n: record.notices }, receiver: { hostId, agentId: record.receiverAgentId }, hop: record.hop, nonce: newNonce(""), text: "", final: false, status: "reply", stopReason: null, dropped: 0, count })
+      const at = stamp()
+      await records.received.update(record.messageId, value => { value.activityAt = at })
+      input.changed()
     }),
     failSender: (messageId, reason, outcome) => queued(() => failNow(messageId, reason, outcome)),
     empty: async () => {

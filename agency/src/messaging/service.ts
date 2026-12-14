@@ -1,6 +1,7 @@
 import type { LaunchEnvironment } from "../agent/environment.js"
 import type { JsonObject } from "../agent/session-config.js"
 import type { BridgeContext } from "../bridge/server.js"
+import type { OfferStore } from "../delegation/offer-store.js"
 import type { OutboxStore } from "../delegation/outbox.js"
 import type { HostRole } from "../hosts/role.js"
 import type { LiveCore } from "../live/core.js"
@@ -9,13 +10,14 @@ import type { LiveReply } from "../live/protocol.js"
 import type { AgentAddress } from "../names/hub.js"
 import { NOT_CONNECTED } from "../names/naming.js"
 import type { NameStore } from "../names/store.js"
+import { createAttribution } from "./attribution.js"
 import { createMessageCommands, type MessageCommands } from "./commands.js"
 import { createDelivery } from "./delivery.js"
 import { createExchange, type Exchange, type StoreResult } from "./exchange.js"
 import { createHandling } from "./handling.js"
 import { createLifecycle } from "./lifecycle.js"
 import { unreachable, type FromLabel, type MessageItem } from "./model.js"
-import { answerMessageOp, type Hello } from "./ops.js"
+import { answerMessageOp, messageOffersReply, type Hello } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
 import { createRecords, markForgotten, type Records } from "./records.js"
 import { sendUpward, type UpwardRelay } from "./upward.js"
@@ -27,6 +29,7 @@ export type MessagingInput = {
   generation: string
   core: LiveCore
   outboxes: OutboxStore
+  offers: OfferStore
   names: NameStore
   hostLabel(): Promise<string>
   resolve(target: string, scope: "local" | "any"): Promise<AgentAddress>
@@ -61,11 +64,13 @@ export function createMessaging(input: MessagingInput): Messaging {
     ...(log ? { log } : {}),
   })
   const handling = createHandling({ core, records, exchange, now, ...(log ? { log } : {}) })
+  const attribution = createAttribution({ core, records, exchange })
   const lifecycle = createLifecycle({ hostId: input.hostId, records, queues, exchange, now, ...(log ? { log } : {}) })
   const commands = createMessageCommands({
     hostId: input.hostId, core, records, queues, exchange, outboxes: input.outboxes, now,
     resolve: (target, scope) => input.resolve(target, scope),
     hopOf: agentId => handling.hopOf(agentId),
+    waiting: messageId => attribution.pending(messageId).then(count => count > 0),
     ...(input.ready ? { ready: input.ready } : {}),
     attempt: async (item, to) => {
       if (to.hostId === input.hostId) return exchange.store(item, await label(item.key.senderAgentId))
@@ -78,10 +83,16 @@ export function createMessaging(input: MessagingInput): Messaging {
       throw new RequestError("UNAVAILABLE", unreachable(to.host))
     },
   })
+  let role: HostRole = "standalone"
+  const refreshRole = async (): Promise<void> => {
+    try { role = await input.role() } catch (error) { log?.({ type: "message_role_failed", message: errorText(error) }) }
+  }
   const delivery = createDelivery({
-    core, records, queues, exchange, now, environment: () => input.environment(), stopping: () => input.stopping(),
+    core, records, queues, exchange, now, offers: input.offers, environment: () => input.environment(), stopping: () => input.stopping(),
+    passThrough: () => role === "hub" || role === "devbox" && (input.relay?.identified() ?? false),
     beforeSubmit: (agent, entry) => { handling.attach(agent); handling.expect(agent.agentId, entry.submissionId, entry) },
     held: agentId => handling.held(agentId),
+    delivered: () => core.touch(),
     ...(log ? { log } : {}),
   })
   const removed = async (hostIds: string[]): Promise<void> => {
@@ -112,8 +123,11 @@ export function createMessaging(input: MessagingInput): Messaging {
   }
   const step = async (restores: boolean): Promise<void> => {
     try { await exchange.moveLocal() } catch (error) { log?.({ type: "message_move_failed", message: errorText(error) }) }
+    await refreshRole()
     await delivery.run({ restores })
   }
+  let scanning: Promise<void> = Promise.resolve()
+  const scanOffers = (): Promise<void> => scanning = attribution.scan().catch(error => log?.({ type: "message_attribution_failed", message: errorText(error) }))
   return {
     records, queues, exchange, commands,
     answer: (payload, context) => answerMessageOp(payload, {
@@ -122,6 +136,7 @@ export function createMessaging(input: MessagingInput): Messaging {
       store: async (item, from) => ({ ...await exchange.store(item, from) }),
       moved: async outcomes => { await exchange.moved(outcomes); return { state: "marked" } },
       confirm: async (sourceHostId, keys) => { await exchange.confirm(sourceHostId, keys); return { state: "confirmed" } },
+      offers: async () => messageOffersReply(await attribution.offers()),
     }, context),
     hubKnown: () => hubKnown,
     watch() {
@@ -129,10 +144,12 @@ export function createMessaging(input: MessagingInput): Messaging {
       void (async () => {
         try { await lifecycle.start() } catch (error) { log?.({ type: "message_lifecycle_failed", message: errorText(error) }) }
         try { await handling.startup() } catch (error) { log?.({ type: "message_handling_failed", message: errorText(error) }) }
+        await refreshRole()
         await delivery.start()
         let after: string | null = null
         while (watching) {
           handling.scan()
+          await scanOffers()
           after = await core.changed(after, WAIT_MS).catch(() => null)
           if (watching) await step(false)
         }
@@ -155,6 +172,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     async flushed() {
       await ticking
       await handling.flushed()
+      await scanning
       await delivery.idle()
       await exchange.flushed()
       await records.flushed()

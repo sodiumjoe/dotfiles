@@ -2,10 +2,12 @@ import { randomUUID } from "node:crypto"
 import type { JsonObject } from "../agent/session-config.js"
 import { bridgeError } from "../bridge/protocol.js"
 import type { BridgeContext } from "../bridge/server.js"
+import { SET_BYTES } from "../delegation/offers.js"
 import { RequestError } from "../live/errors.js"
 import { liveErrorReply, REQUEST_PROTOCOL, type LiveReply } from "../live/protocol.js"
+import type { MessageOfferRow } from "./attribution.js"
 import type { MoveOutcome } from "./exchange.js"
-import { parseFrom, parseItem, parseKey, type FromLabel, type ItemKey, type MessageItem } from "./model.js"
+import { encodedBytes, parseFrom, parseItem, parseKey, type FromLabel, type ItemKey, type MessageItem } from "./model.js"
 
 export const MESSAGE_OPS = ["message-hello", "message-outgoing", "message-store", "message-moved", "message-confirm", "message-offers"]
 export type Hello = { hubHostId: string; pool: boolean | null; removed: string[] }
@@ -43,6 +45,18 @@ function parseOutcome(raw: unknown): MoveOutcome {
   if (typeof value.state !== "string" || !OUTCOME_STATES.includes(value.state)) invalid()
   if (value.reason !== null && (typeof value.reason !== "string" || Buffer.byteLength(value.reason) > REASON_BYTES)) invalid()
   return { key: parseKey(value.key), state: value.state as MoveOutcome["state"], reason: value.reason as string | null }
+}
+
+export function messageOffersReply(value: { handlerGeneration: string; rows: MessageOfferRow[] }): JsonObject {
+  const offers: MessageOfferRow[] = []
+  let size = 2
+  for (const row of value.rows) {
+    const next = size + encodedBytes(row) + (offers.length > 0 ? 1 : 0)
+    if (next > SET_BYTES) break
+    offers.push(row)
+    size = next
+  }
+  return { state: "message-offers", handlerGeneration: value.handlerGeneration, offers, omitted: value.rows.length - offers.length } as unknown as JsonObject
 }
 
 async function perform(value: Record<string, unknown>, handlers: MessageHandlers, context: BridgeContext): Promise<JsonObject> {
