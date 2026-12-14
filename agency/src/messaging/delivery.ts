@@ -63,7 +63,7 @@ export function createDelivery(input: DeliveryInput): Delivery {
 
   const carried = (agentId: string, messageId: string): boolean => {
     const set = input.offers.get(agentId)
-    return !!set && [...set.offers, ...set.more].some(offer => (offer as { messageId?: unknown }).messageId === messageId)
+    return !!set && [...set.offers, ...set.more].some(offer => offer.messageId === messageId)
   }
 
   function hold(agentId: string, entry: InboxEntry): Hold {

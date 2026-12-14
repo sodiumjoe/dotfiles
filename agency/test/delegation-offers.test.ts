@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { randomUUID } from "node:crypto"
 import test from "node:test"
 import type { PermissionOffer } from "../src/agent/permission-types.js"
-import { SET_BYTES, SUMMARY_BYTES, boundSet, parseParentOffer, reduceOffer, type ParentOffer } from "../src/delegation/offers.js"
+import { SET_BYTES, SUMMARY_BYTES, boundSet, parseOfferSet, parseParentOffer, reduceOffer, type ParentOffer } from "../src/delegation/offers.js"
 import { RequestError } from "../src/live/errors.js"
 
 const hash = "a".repeat(64)
@@ -90,4 +90,19 @@ test("reduceOffer output always round-trips through parseParentOffer", () => {
   assert.ok(reduced.title.isWellFormed() && reduced.summary.isWellFormed() && reduced.options.every(option => (option.name as string).isWellFormed()))
   const wrapped = { ...reduced, childId: randomUUID(), box: "b" }
   assert.deepEqual(parseParentOffer(JSON.parse(JSON.stringify(wrapped))), wrapped)
+})
+
+test("a parent offer and a more entry may carry a message ID", () => {
+  const messageId = randomUUID(), refused = (error: unknown) => error instanceof RequestError && error.code === "INVALID"
+  const value = { ...reduceOffer(offer({ kind: "execute", rawInput: { command: "ls" } })), childId: randomUUID(), box: "box-a" }
+  assert.equal(parseParentOffer({ ...value, messageId }).messageId, messageId)
+  assert.equal("messageId" in parseParentOffer(value), false)
+  for (const bad of ["x", messageId.toUpperCase(), 5, null]) assert.throws(() => parseParentOffer({ ...value, messageId: bad }), refused)
+  const plain = Array.from({ length: 60 }, () => parentOffer("child-a", "box-a")), carried = Array.from({ length: 10 }, () => ({ ...parentOffer("child-a", "box-a"), messageId }))
+  const bounded = boundSet([...plain, ...carried])
+  assert.ok(bounded.offers.length < 60 && bounded.offers.every(item => !("messageId" in item)))
+  assert.deepEqual(bounded.more, [{ childId: "child-a", box: "box-a", count: 60 - bounded.offers.length }, { childId: "child-a", box: "box-a", count: 10, messageId }])
+  const set = { parentAgentId: randomUUID(), generation: randomUUID(), seq: 1, offers: [{ ...value, messageId }], more: [{ childId: value.childId, box: "box-a", count: 2, messageId }, { childId: value.childId, box: "box-a", count: 1 }] }
+  assert.deepEqual(parseOfferSet(JSON.parse(JSON.stringify(set))), set)
+  assert.throws(() => parseOfferSet({ ...set, more: [{ childId: value.childId, box: "box-a", count: 2, messageId: "x" }] }), refused)
 })

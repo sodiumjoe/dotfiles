@@ -63,6 +63,7 @@ import { markForgotten } from "../messaging/records.js"
 import { createRemovals } from "../messaging/removals.js"
 import { createMover, type Mover } from "../messaging/mover.js"
 import { answerMessageUpward } from "../messaging/upward.js"
+import { createMessageOffers, type MessageOffers } from "../messaging/pass-through.js"
 import { hostname } from "node:os"
 
 export type HandlerOptions = {
@@ -328,7 +329,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       run: () => runPayListing(),
       onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
     })
-    let laptopNames: LaptopNames | undefined
+    let laptopNames: LaptopNames | undefined, messageOffers: MessageOffers | undefined
     const whileHub = (step: () => void): void => { void hubRole().then(hub => { if (hub) step() }).catch(error => events.append({ type: "message_role_failed", message: String(error).slice(0, 512) })) }
     const removals = createRemovals(root)
     await removals.load().catch(error => events.append({ type: "message_removals_failed", message: String(error).slice(0, 512) }))
@@ -348,7 +349,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten()
       },
       log: event => events.append(event),
-      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId); whileHub(() => mover?.changed(hostId)) },
+      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId); whileHub(() => { mover?.changed(hostId); void messageOffers?.read(hostId) }) },
     })
     const remoteHosts = remotes
     const label = createHostLabel({ role: () => role.role(), store: names })
@@ -357,6 +358,11 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const servedNaming = naming = createNaming({ hostId: options.paths.hostKey, store: names, hub, role: () => role.role(), hostLabel: label, known: agentId => servedCore.known(agentId), owners: () => relay.owners(),
       upward: payload => relay.upward(payload, AbortSignal.timeout(8000), "names") })
     const servedNames = laptopNames = createLaptopNames({ hub, remotes: () => remoteHosts.hosts(), inventory, request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply), log: event => events.append(event) })
+    const messageHost = (hostId: string): string => hostId === options.paths.hostKey ? "laptop" : hostLabel(remoteHosts.hosts().find(value => value.hostId === hostId) ?? { hostId, hostname: hostId.slice(0, 12), name: null }, options.paths.hostKey)
+    const messageLabel = async (hostId: string, agentId: string): Promise<FromLabel> => ({ name: hostId === options.paths.hostKey ? (await names.list()).get(agentId) ?? null : hub.names(hostId).get(agentId) ?? null, host: messageHost(hostId) })
+    const passing = messageOffers = createMessageOffers({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), supports: hostId => mover?.supports(hostId) ?? false, label: messageHost, name: async (hostId, agentId) => (await messageLabel(hostId, agentId)).name,
+      request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
+      changed: (senders, force) => coordinator?.offersChanged(senders, force), log: event => events.append(event) })
     const pool = createPool({ run: runPay, ssh: sshStatus, enroll: value => inventory.enroll(value), refresh: () => listing.request(0) })
     const delegation = coordinator = createCoordinator({ hostId: options.paths.hostKey, generation: options.generation, hosts: () => remoteHosts.hosts(), childName: (boxId, childId, parentHostId) => laptopNames?.childName(boxId, childId, parentHostId) ?? null, activity: parent => parentActivity(parent, options.paths.hostKey, servedCore.liveRows(), remoteHosts.hosts()),
       parentRow: parent => (parent.hostId === options.paths.hostKey ? servedCore.liveRows() : remoteHosts.hosts().find(value => value.hostId === parent.hostId)?.agents ?? []).find(row => row.agentId === parent.agentId) ?? null,
@@ -366,9 +372,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         return found?.live ? { backendId: found.backendId, mode: found.live.mode } : null
       },
       request: (hostId, payload) => hosts.request({ hostId, channel: "live-request", payload }, AbortSignal.timeout(10000)).then(unwrapReply),
+      messages: { senders: () => passing.senders(), items: sender => passing.items(sender), capable: hostId => hostId === options.paths.hostKey || (mover?.supports(hostId) ?? false), empty: hostId => mover?.empty(hostId) ?? null },
       pool, enrolled: async () => (await inventory.list()).map(value => value.hostname), log: event => events.append(event) })
-    const messageHost = (hostId: string): string => hostId === options.paths.hostKey ? "laptop" : hostLabel(remoteHosts.hosts().find(value => value.hostId === hostId) ?? { hostId, hostname: hostId.slice(0, 12), name: null }, options.paths.hostKey)
-    const messageLabel = async (hostId: string, agentId: string): Promise<FromLabel> => ({ name: hostId === options.paths.hostKey ? (await names.list()).get(agentId) ?? null : hub.names(hostId).get(agentId) ?? null, host: messageHost(hostId) })
     mover = createMover({ root, hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), enrolled: async () => (await inventory.list()).map(value => value.hostId),
       request: (hostId, payload, signal) => hosts.request({ hostId, channel: "live-request", payload }, signal ?? AbortSignal.timeout(STORE_TIMEOUT_MS)).then(unwrapReply),
       messageLabel, hostLabel: messageHost, poolStatus: hostId => delegation.poolStatus(hostId), removals,
@@ -385,7 +390,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       try { delegation.tick() } catch {}
       try { servedNames.tick() } catch {}
       try { servedMessaging.tick() } catch {}
-      whileHub(() => mover?.tick())
+      whileHub(() => { mover?.tick(); passing.tick() })
     }, 60000)
     coordinatorTimer.unref()
     const tableCore = core
@@ -394,7 +399,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       let after: string | null = null
       while (watchingTable) {
         after = await tableCore.changed(after, 30000).catch(() => null)
-        if (watchingTable) { try { delegation.changed(options.paths.hostKey) } catch {} whileHub(() => mover?.changed(options.paths.hostKey)) }
+        if (watchingTable) { try { delegation.changed(options.paths.hostKey) } catch {} whileHub(() => { mover?.changed(options.paths.hostKey); void passing.read(options.paths.hostKey) }) }
       }
     })()
     if (options.attentionNotify) {

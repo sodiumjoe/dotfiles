@@ -16,6 +16,9 @@ import type { ProviderId } from "../src/config/validate.js"
 import type { RosterRow } from "../src/live/roster.js"
 import { RequestError } from "../src/live/errors.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
+import { createMessageOffers, type MessageOffers } from "../src/messaging/pass-through.js"
+import { createOfferStore } from "../src/delegation/offer-store.js"
+import type { MessageOfferRow } from "../src/messaging/attribution.js"
 
 const own = "f".repeat(64), devbox = "c".repeat(64)
 const boxId = (n: number) => String(n).repeat(64)
@@ -31,11 +34,13 @@ const permissionRef = (box: string, childId: string, n: number): PermissionRef =
 const offer = (box: string, childId: string, n: number): ChildOffer => ({ ref: permissionRef(box, childId, n), title: "Run " + n, summary: "pay test //fees/...", options: [{ optionId: "allow", name: "Allow once", kind: "allow_once" }], originCwd: "/w", toolCallId: "call-" + n, kind: "execute" })
 const start = (parent: ParentLink) => ({ op: "start" as const, parent, parentName: "", depth: 1, task: "do it", ref: "master", remote: "github.com/stripe/mint", path: "." })
 
-function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload: JsonObject): Promise<JsonObject>; decide?(hostId: string, payload: JsonObject): Promise<JsonObject>; parentRow?(parent: ParentLink): RosterRow | null; deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; modes?(hostId: string): boolean; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null } = {}) {
+function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload: JsonObject): Promise<JsonObject>; decide?(hostId: string, payload: JsonObject): Promise<JsonObject>; parentRow?(parent: ParentLink): RosterRow | null; deliver?(payload: JsonObject): Promise<JsonObject>; local?(hostId: string, payload: JsonObject): Promise<JsonObject> | undefined; now?: () => number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; log?(event: { type: string } & Record<string, unknown>): void; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; modes?(hostId: string): boolean; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null; messages?: { capable?(hostId: string): boolean; empty?(hostId: string): boolean | null; name?(hostId: string, agentId: string): string | null } } = {}) {
   const boxes = new Map<string, ChildView[]>(), offers = new Map<string, Array<{ childId: string; offers: ChildOffer[] }>>(), generations = new Map<string, string>(), calls: Array<{ hostId: string; payload: JsonObject }> = []
+  const messageRows = new Map<string, MessageOfferRow[]>()
   const answer = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     const views = boxes.get(hostId) ?? []
     if (payload.op === "child-offers") return { state: "offers", handlerGeneration: generations.get(hostId) ?? agent(90), children: structuredClone(offers.get(hostId) ?? []) as never }
+    if (payload.op === "message-offers") return { state: "message-offers", handlerGeneration: generations.get(hostId) ?? agent(90), offers: structuredClone(messageRows.get(hostId) ?? []) as never, omitted: 0 }
     if (payload.op === "child-offer-set") return options.offerSet ? options.offerSet(hostId, payload) : { state: "accepted" }
     if (payload.op === "decide") return options.decide ? options.decide(hostId, payload) : { state: "permission", receipt: { state: "applied" } }
     if (payload.op === "children") return { state: "children", children: structuredClone(views) as never, ...(options.modes?.(hostId) ? { modes: true } : {}) }
@@ -51,12 +56,16 @@ function world(hosts: RemoteHost[], options: { offerSet?(hostId: string, payload
     if (payload.op === "deliver") return options.deliver ? options.deliver(payload) : { state: "delivered" }
     throw new Error("unexpected " + String(payload.op))
   }
-  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => structuredClone(hosts), ...(options.parentRow ? { parentRow: options.parentRow } : {}), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), ...(options.parentSettings ? { parentSettings: options.parentSettings } : {}), ...(options.childName ? { childName: options.childName } : {}), request: async (hostId, payload) => {
+  const request = async (hostId: string, payload: JsonObject): Promise<JsonObject> => {
     calls.push({ hostId, payload: structuredClone(payload) })
     return options.local?.(hostId, payload) ?? answer(hostId, payload)
-  } })
+  }
+  const passing = options.messages
+  const messageOffers: MessageOffers | undefined = passing ? createMessageOffers({ hostId: own, hosts: () => structuredClone(hosts), supports: () => true, request, label: hostId => hostId === own ? "laptop" : hosts.find(value => value.hostId === hostId)?.name ?? hostId.slice(0, 12),
+    name: async (hostId, agentId) => passing.name?.(hostId, agentId) ?? null, changed: (senders, force) => coordinator.offersChanged(senders, force) }) : undefined
+  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => structuredClone(hosts), ...(messageOffers && passing ? { messages: { senders: () => messageOffers.senders(), items: sender => messageOffers.items(sender), capable: hostId => hostId === own || (passing.capable?.(hostId) ?? true), empty: hostId => passing.empty?.(hostId) ?? null } } : {}), ...(options.parentRow ? { parentRow: options.parentRow } : {}), ...(options.now ? { now: options.now } : {}), ...(options.pool ? { pool: options.pool } : {}), ...(options.deleteAfterMs ? { deleteAfterMs: options.deleteAfterMs } : {}), ...(options.readyMs ? { readyMs: options.readyMs } : {}), ...(options.log ? { log: options.log } : {}), ...(options.enrolled ? { enrolled: options.enrolled } : {}), ...(options.activity ? { activity: options.activity } : {}), ...(options.parentSettings ? { parentSettings: options.parentSettings } : {}), ...(options.childName ? { childName: options.childName } : {}), request })
   const sent = (op: string) => calls.filter(call => call.payload.op === op)
-  return { boxes, offers, generations, calls, coordinator, sent }
+  return { boxes, offers, generations, calls, coordinator, sent, messageRows, messageOffers: messageOffers! }
 }
 
 test("a start picks a same-origin free box first, then borrows, and fails clearly when none is free", async () => {
@@ -1304,4 +1313,143 @@ for (const via of ["changed", "tick"] as const) test("a cached child's first app
   coordinator.tick()
   await pause(30)
   assert.equal(sent("deliver").length, 1)
+})
+
+const messageRow = (receiverHost: string, receiver: string, sender: ParentLink, messageId: string, n: number): MessageOfferRow => ({ messageId, sender, receiverAgentId: receiver, offer: offer(receiverHost, receiver, n) })
+const carries = (set: OfferSet) => set.offers.some(value => value.messageId !== undefined) || set.more.some(value => value.messageId !== undefined)
+
+test("a laptop-local receiver's prompt is pushed to its devbox sender with the message ID and decided there", { timeout: 5000 }, async () => {
+  const receiver = agent(130), messageId = randomUUID(), hosts = [host(devbox, "climate")]
+  const { coordinator, sent, messageRows, messageOffers } = world(hosts, { messages: { name: (hostId, agentId) => hostId === own && agentId === receiver ? "hubble" : null } })
+  messageRows.set(own, [messageRow(own, receiver, parentA, messageId, 130)])
+  await messageOffers.read(own)
+  const set = await until(async () => pushes(sent).at(-1))
+  assert.deepEqual(set.offers, [{ ...offer(own, receiver, 130), childId: receiver, box: "laptop", childName: "hubble", messageId }])
+  assert.deepEqual(set.more, [])
+  const decision = { op: "decide" as const, parent: parentA, ref: permissionRef(own, receiver, 130), optionId: "allow" }
+  assert.deepEqual(await coordinator.handle(decision), { state: "decided", outcome: "applied", optionId: "allow" })
+  assert.deepEqual(sent("decide").map(call => [call.hostId, call.payload]), [[own, { op: "decide", ref: decision.ref, optionId: "allow" }]])
+  const elsewhere = await acceptUpward(decision, boxId(7), coordinator) as { ok: boolean; error?: { code: string } }
+  assert.equal(elsewhere.ok, false)
+  assert.equal(elsewhere.error?.code, "INVALID")
+  assert.equal(sent("decide").length, 1)
+  assert.equal((await acceptUpward(decision, devbox, coordinator) as { ok: boolean }).ok, true)
+  assert.equal(sent("decide").length, 2)
+})
+
+test("a sender and receiver both on the laptop get the prompt in the laptop's own offer set", { timeout: 5000 }, async () => {
+  const receiver = agent(131), sender = { hostId: own, agentId: agent(132) }, messageId = randomUUID(), store = createOfferStore()
+  const { sent, messageRows, messageOffers } = world([host(devbox, "climate")], { messages: {}, local: (hostId, payload) => hostId === own && payload.op === "child-offer-set" ? Promise.resolve().then(() => { store.apply(parseOfferSet(payload.set)); return { state: "applied" } }) : undefined })
+  messageRows.set(own, [messageRow(own, receiver, sender, messageId, 131)])
+  await messageOffers.read(own)
+  const held = await until(async () => store.get(sender.agentId) ?? undefined)
+  assert.deepEqual(held.offers.map(value => [value.childId, value.box, value.messageId]), [[receiver, "laptop", messageId]])
+  assert.ok(store.has(sender.agentId, permissionRef(own, receiver, 131)))
+  assert.ok(sent("child-offer-set").every(call => call.hostId === own))
+})
+
+test("a decision for a ref not pushed to that sender for that message is refused", { timeout: 5000 }, async () => {
+  const [first, second] = [agent(133), agent(134)], hosts = [host(devbox, "climate")]
+  const { coordinator, sent, messageRows, messageOffers } = world(hosts, { messages: {} })
+  messageRows.set(own, [messageRow(own, first, parentA, randomUUID(), 133), messageRow(own, second, parentB, randomUUID(), 134)])
+  await messageOffers.read(own)
+  await until(async () => pushes(sent).length && pushes(sent, parentB).length ? true : undefined)
+  const refused = (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND" && error.message === "not your child"
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(own, second, 134), optionId: "allow" }), refused)
+  messageRows.set(own, [messageRow(own, second, parentB, randomUUID(), 134)])
+  await messageOffers.read(own)
+  await until(async () => pushes(sent).at(-1)?.offers.length === 0 ? true : undefined)
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(own, first, 133), optionId: "allow" }), refused)
+  assert.equal(sent("decide").length, 0)
+})
+
+test("a sender host on an older build gets child offers only while its delegated children's prompts keep flowing", { timeout: 5000 }, async () => {
+  const child = agent(135), receiver = agent(136), hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001", [waiting(child, 1)])]
+  const old = world(hosts, { messages: { capable: () => false } })
+  old.boxes.set(boxId(1), [view(child, parentA)])
+  old.offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  old.messageRows.set(own, [messageRow(own, receiver, parentA, randomUUID(), 136)])
+  old.coordinator.changed(boxId(1))
+  await until(async () => pushes(old.sent).length ? true : undefined)
+  await old.messageOffers.read(own)
+  old.coordinator.tick()
+  await pause(30)
+  assert.ok(pushes(old.sent).every(set => !carries(set) && permissionIds(set).join() === agent(100)))
+  const messageId = randomUUID(), outcomes: string[] = []
+  const freshHosts = hosts.map(value => structuredClone(value))
+  const fresh = world(freshHosts, { messages: {}, offerSet: async (_hostId, payload) => {
+    const set = parseOfferSet(payload.set)
+    outcomes.push(carries(set) ? "invalid" : "accepted")
+    if (carries(set)) throw new RequestError("INVALID", "invalid child offer")
+    return { state: "accepted" }
+  } })
+  fresh.boxes.set(boxId(1), [view(child, parentA)])
+  fresh.offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100)] }])
+  fresh.coordinator.changed(boxId(1))
+  await until(async () => pushes(fresh.sent).length ? true : undefined)
+  fresh.messageRows.set(own, [messageRow(own, receiver, parentA, messageId, 136)])
+  await fresh.messageOffers.read(own)
+  await until(async () => outcomes.includes("invalid") && outcomes.at(-1) === "accepted" ? true : undefined)
+  const sets = pushes(fresh.sent), failed = sets.findIndex(carries)
+  assert.deepEqual(permissionIds(sets[failed + 1]), [agent(100)])
+  assert.equal(carries(sets[failed + 1]!), false)
+  fresh.messageRows.set(own, [messageRow(own, receiver, parentA, messageId, 136), messageRow(own, receiver, parentA, messageId, 137)])
+  await fresh.messageOffers.read(own)
+  fresh.offers.set(boxId(1), [{ childId: child, offers: [offer(boxId(1), child, 100), offer(boxId(1), child, 101)] }])
+  fresh.coordinator.changed(boxId(1)); fresh.coordinator.changed(devbox); fresh.coordinator.tick()
+  await until(async () => permissionIds(pushes(fresh.sent).at(-1)).length === 2 ? true : undefined)
+  await pause(30)
+  assert.ok(pushes(fresh.sent).slice(failed + 1).every(set => !carries(set)))
+  assert.deepEqual(permissionIds(pushes(fresh.sent).at(-1)), [agent(100), agent(101)])
+  const before = pushes(fresh.sent).length
+  freshHosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96) }
+  fresh.coordinator.changed(devbox)
+  const again = await until(async () => pushes(fresh.sent).slice(before).find(carries))
+  assert.deepEqual(again.offers.filter(value => value.messageId === messageId).map(value => value.ref.permissionId).sort(), [agent(136), agent(137)])
+})
+
+test("a pool box whose messaging stores are not empty is neither chosen nor deleted", { timeout: 5000 }, async () => {
+  let clock = T0
+  const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")]
+  const pool = fakePool(hosts)
+  const { coordinator, sent } = world(hosts, { pool: pool.pool, deleteAfterMs: 1000, now: () => clock, messages: { empty: hostId => hostId === boxId(1) ? false : hostId === boxId(2) ? true : null } })
+  coordinator.changed(boxId(1)); coordinator.changed(boxId(2))
+  await until(async () => sent("children").length === 2 ? true : undefined)
+  await pause(20)
+  coordinator.tick()
+  clock += 1000
+  coordinator.tick()
+  await until(async () => pool.removed.length ? true : undefined)
+  await pause(20)
+  assert.deepEqual(pool.removed, ["climate-agency-0002"])
+  const open = world([host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(3), "climate-agency-0003")], { messages: { empty: hostId => hostId === boxId(1) ? false : null } })
+  await open.coordinator.handle(start(parentA))
+  await until(async () => open.sent("child-start").length ? true : undefined)
+  assert.deepEqual(open.sent("child-start").map(call => call.hostId), [boxId(3)])
+})
+
+test("a sender with only message offers is resent on a host change and withdrawn when they leave", { timeout: 5000 }, async () => {
+  const receiver = agent(138), hosts = [host(devbox, "climate")]
+  const { coordinator, sent, messageRows, messageOffers } = world(hosts, { messages: {} })
+  coordinator.tick()
+  messageRows.set(own, [messageRow(own, receiver, parentA, randomUUID(), 138)])
+  await messageOffers.read(own)
+  const [before] = await until(async () => pushes(sent).length ? pushes(sent) : undefined)
+  coordinator.changed(devbox)
+  await pause(30)
+  assert.equal(pushes(sent).length, 1)
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(96) }
+  coordinator.changed(devbox)
+  const after = await until(async () => pushes(sent)[1])
+  assert.deepEqual(after.offers, before!.offers)
+  assert.ok(after.seq > before!.seq)
+  messageRows.set(own, [])
+  await messageOffers.read(own)
+  const empty = await until(async () => pushes(sent)[2])
+  assert.deepEqual(empty.offers, [])
+  coordinator.tick(); coordinator.changed(devbox)
+  await messageOffers.read(own)
+  await pause(30)
+  assert.equal(pushes(sent).length, 3)
+  await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(own, receiver, 138), optionId: "allow" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
 })
