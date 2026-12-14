@@ -3,15 +3,19 @@ import type { JsonObject } from "../agent/session-config.js"
 import type { BridgeContext } from "../bridge/server.js"
 import type { OutboxStore } from "../delegation/outbox.js"
 import type { LiveCore } from "../live/core.js"
+import { RequestError } from "../live/errors.js"
 import type { LiveReply } from "../live/protocol.js"
+import type { AgentAddress } from "../names/hub.js"
 import type { NameStore } from "../names/store.js"
+import { createMessageCommands, type MessageCommands } from "./commands.js"
 import { createDelivery } from "./delivery.js"
 import { createExchange, type Exchange } from "./exchange.js"
+import { unreachable, type FromLabel } from "./model.js"
 import { answerMessageOp } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
 import { createRecords, type Records } from "./records.js"
 
-export type Messaging = { records: Records; queues: Queues; exchange: Exchange; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; flushed(): Promise<void> }
+export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; flushed(): Promise<void> }
 export type MessagingInput = {
   root: string
   hostId: string
@@ -19,6 +23,7 @@ export type MessagingInput = {
   outboxes: OutboxStore
   names: NameStore
   hostLabel(): Promise<string>
+  resolve(target: string, scope: "local" | "any"): Promise<AgentAddress>
   environment(): LaunchEnvironment
   stopping(): boolean
   now?(): number
@@ -33,15 +38,25 @@ export function createMessaging(input: MessagingInput): Messaging {
   const now = input.now ?? Date.now
   const records = createRecords(input.root, now), queues = createQueues(input.root, now)
   const live = (agentId: string): boolean => core.liveAgents().some(agent => agent.agentId === agentId)
+  const label = async (agentId: string): Promise<FromLabel> => ({ name: (await input.names.list()).get(agentId) ?? null, host: await input.hostLabel() })
   const exchange = createExchange({
     hostId: input.hostId, records, queues, now,
     restorable: async agentId => live(agentId) || await core.indexed(agentId),
     known: async agentId => await core.known(agentId) || (await records.sent.list()).some(record => record.senderAgentId === agentId),
     child: async agentId => await input.outboxes.read(agentId) !== null,
-    label: async agentId => ({ name: (await input.names.list()).get(agentId) ?? null, host: await input.hostLabel() }),
+    label,
     hostLabel: () => input.hostLabel(),
     changed: () => core.touch(),
     ...(log ? { log } : {}),
+  })
+  const commands = createMessageCommands({
+    hostId: input.hostId, core, records, queues, exchange, outboxes: input.outboxes, now,
+    resolve: (target, scope) => input.resolve(target, scope),
+    hopOf: async () => 0,
+    attempt: async (item, to) => {
+      if (to.hostId !== input.hostId) throw new RequestError("UNAVAILABLE", unreachable(to.host))
+      return exchange.store(item, await label(item.key.senderAgentId))
+    },
   })
   const delivery = createDelivery({ core, records, queues, exchange, now, environment: () => input.environment(), stopping: () => input.stopping(), ...(log ? { log } : {}) })
   const step = async (restores: boolean): Promise<void> => {
@@ -49,7 +64,7 @@ export function createMessaging(input: MessagingInput): Messaging {
     await delivery.run({ restores })
   }
   return {
-    records, queues, exchange,
+    records, queues, exchange, commands,
     answer: (payload, context) => answerMessageOp(payload, {
       outgoing: async () => ({ state: "outgoing", items: await exchange.outgoing(), empty: await exchange.empty() }) as unknown as JsonObject,
       store: async (item, from) => ({ ...await exchange.store(item, from) }),

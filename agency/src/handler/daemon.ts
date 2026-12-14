@@ -58,6 +58,7 @@ import { createDelegateEntry } from "../delegation/entry.js"
 import { unwrapReply } from "../delegation/reply.js"
 import { createMessaging, type Messaging } from "../messaging/service.js"
 import { MESSAGE_OPS } from "../messaging/ops.js"
+import { UNAVAILABLE_MESSAGING } from "../messaging/model.js"
 import { hostname } from "node:os"
 
 export type HandlerOptions = {
@@ -232,7 +233,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       return { protocol: PROTOCOL, requestId: request.requestId, handlerGeneration: options.generation, ok: true, result: structuredClone({ ...state, issues: [...(state.issues ?? [])] }) }
     }
     const ready = () => state.phase === "ready" && !closing && !termination
-    const dispatchRequest = async (raw: unknown): Promise<LiveReply> => core && state.phase === "ready" && !closing && !termination ? dispatchLive(core, raw, delegateEntry, naming) : liveErrorReply({ requestId: typeof (raw as { requestId?: unknown }).requestId === "string" ? (raw as { requestId: string }).requestId : randomUUID() }, new RequestError("UNAVAILABLE", "the Handler is not ready"))
+    const dispatchRequest = async (raw: unknown): Promise<LiveReply> => core && state.phase === "ready" && !closing && !termination ? dispatchLive(core, raw, delegateEntry, naming, messaging?.commands) : liveErrorReply({ requestId: typeof (raw as { requestId?: unknown }).requestId === "string" ? (raw as { requestId: string }).requestId : randomUUID() }, new RequestError("UNAVAILABLE", "the Handler is not ready"))
     server = await bindPrivateSocket(options.paths.runtimeRoot, "handler.sock", socket => {
       sockets.add(socket)
       socket.once("close", () => sockets.delete(socket))
@@ -269,7 +270,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const servedCore = core
     const outboxes = createOutboxStore(root), offers = createOfferStore()
     const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
-    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, core, outboxes, names, hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event) })
+    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, core, outboxes, names, hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
+      resolve: (target, scope) => naming ? naming.resolve(target, scope) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event) })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
       const value = object(payload)

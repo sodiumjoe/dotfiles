@@ -11,6 +11,7 @@ import type { HandlerEnvironment } from "../handler/environment.js"
 import { readEventLog } from "../handler/event-log.js"
 import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER, RequestError, requestFailure, type RequestCode } from "../live/errors.js"
 import { REQUEST_PROTOCOL, type LiveOperation, type LiveResult } from "../live/protocol.js"
+import { BAD_CALLER, BAD_MESSAGE_REF, EMPTY_TEXT, MESSAGE_TEXT_BYTES, OUTSIDE_AGENT, PRE_MESSAGES_HANDLER, TEXT_TOO_LARGE, UNAVAILABLE_MESSAGING } from "../messaging/model.js"
 import { createRoster, withNames } from "../live/roster.js"
 import { createLiveTable } from "../live/state.js"
 import { resolveStored } from "../names/naming.js"
@@ -18,7 +19,7 @@ import { BAD_TARGET, createNameStore, isName, parseName } from "../names/store.j
 import type { ControlDependencies } from "./control.js"
 import { readInputJson, readStdin } from "./input-json.js"
 
-export const REQUEST_COMMANDS = ["start", "restore", "stop", "set", "prompt", "cancel", "agents", "excerpt", "transcript", "models", "permissions", "forget", "name", "log", "delegate"]
+export const REQUEST_COMMANDS = ["start", "restore", "stop", "set", "prompt", "cancel", "agents", "excerpt", "transcript", "models", "permissions", "forget", "name", "log", "delegate", "send", "reply", "messages"]
 export const REQUEST_HELP = [
   "AGENT is an agent ID or a name",
   "start [--backend ID] [--agent UUID] [--cwd PATH] [--model ID] [--mode ID] (start an agent and wait until it is ready)",
@@ -28,7 +29,12 @@ export const REQUEST_HELP = [
   "forget AGENT (delete a stopped agent from the index)", "name AGENT NAME | name AGENT --clear (give an agent a unique name; inside an Agency agent it may name only itself)",
   "log [--agent AGENT] [--since ISO_TIME] [--limit N]",
   "delegate start --input-json - (task, ref, backendId?, model?, mode?) | ask CHILD_UUID --input-json - (text) | stop CHILD_UUID | list (start and manage child agents; runs inside an Agency agent)",
+  "send AGENT < text (send a message to any agent on any host; runs inside an Agency agent)",
+  "reply MESSAGE_ID [--final] < text (reply to a message you received; --final closes it)",
+  "messages | messages close MESSAGE_ID (list your open messages, or give up on one you sent)",
 ]
+const MESSAGE_OPS = ["send", "reply", "messages", "message-close"]
+const MESSAGES_USAGE = "messages or agy messages close MESSAGE_ID"
 const exits: Record<RequestCode, number> = { INVALID: 64, NOT_FOUND: 66, UNAVAILABLE: 69, FAILED: 70, BUSY: 75 }
 
 function parse(argv: readonly string[], allowed: string[], count: number, usage: string): { positional: string[]; flags: Map<string, string> } {
@@ -46,6 +52,16 @@ function parse(argv: readonly string[], allowed: string[], count: number, usage:
 }
 const isUuid = (value: string | undefined): boolean => { try { id(value); return true } catch { return false } }
 const agent = (value: string | undefined): string => { try { return id(value) } catch { throw new RequestError("INVALID", "agent IDs are canonical UUIDs") } }
+function messageRef(value: string | undefined): string {
+  if (isUuid(value) || /^[0-9a-f]{8}$/.test(value ?? "")) return value!
+  throw new RequestError("INVALID", BAD_MESSAGE_REF)
+}
+function messageCaller(): string {
+  const caller = process.env.AGENCY_AGENT_ID
+  if (!caller) throw new RequestError("INVALID", OUTSIDE_AGENT)
+  if (!isUuid(caller)) throw new RequestError("INVALID", BAD_CALLER)
+  return caller
+}
 
 export async function runRequests(argv: readonly string[], deps: ControlDependencies): Promise<number> {
   const json = argv.includes("--json")
@@ -85,6 +101,7 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
     }
     if (!reply.ok) {
       if (reply.error.code === "INVALID" && (reply.error.message === "unknown operation resolve" || reply.error.message === "unknown operation name")) throw new RequestError("UNAVAILABLE", PRE_NAMES_HANDLER)
+      if (reply.error.code === "INVALID" && MESSAGE_OPS.some(op => reply.error.message === "unknown operation " + op)) throw new RequestError("UNAVAILABLE", PRE_MESSAGES_HANDLER)
       throw new RequestError(reply.error.code, reply.error.message)
     }
     return reply.result
@@ -100,6 +117,14 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
   }
   const local = () => ({ index: createAgentIndex(env.paths.persistentRoot), roster: createRoster({ index: createAgentIndex(env.paths.persistentRoot), homes: deps.homes?.() ?? defaultHomes() }), table: createLiveTable() })
   const stopped = (message: string): never => { throw new RequestError("UNAVAILABLE", message + ": the Agency Handler is not running") }
+  const messageText = async (): Promise<string> => {
+    let bytes: Buffer
+    try { bytes = await readStdin(deps, MESSAGE_TEXT_BYTES) } catch (error) { if (error instanceof AgentError && error.code === "INPUT_TOO_LARGE") throw new RequestError("INVALID", TEXT_TOO_LARGE); throw error }
+    let text: string
+    try { text = new TextDecoder("utf-8", { fatal: true }).decode(bytes) } catch { throw new RequestError("INVALID", "the message text on stdin must be UTF-8") }
+    if (!text.trim()) throw new RequestError("INVALID", EMPTY_TEXT)
+    return text
+  }
   switch (argv[0]) {
     case "start": {
       const { flags } = parse(argv, ["--backend", "--agent", "--cwd", "--model", "--mode"], 0, "start [--backend ID] [--agent UUID] [--cwd PATH] [--model ID] [--mode ID]")
@@ -199,6 +224,27 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
       else if (action === "list") { parse(argv.slice(1), [], 0, "delegate list"); operation = { op: "delegate", action, callerAgentId, cwd } }
       else throw new RequestError("INVALID", "use agy delegate start|ask|stop|list")
       if (!await live(false)) stopped("delegation is unavailable")
+      return call(operation)
+    }
+    case "send": {
+      const callerAgentId = messageCaller(), target = parse(argv, [], 1, "send AGENT < text").positional[0]!
+      if (!isUuid(target) && !isName(target)) throw new RequestError("INVALID", BAD_TARGET)
+      const text = await messageText()
+      if (!await live(false)) stopped(UNAVAILABLE_MESSAGING)
+      return call({ op: "send", callerAgentId, target, text })
+    }
+    case "reply": {
+      const callerAgentId = messageCaller(), final = argv.includes("--final")
+      const messageId = messageRef(parse(argv.filter(value => value !== "--final"), [], 1, "reply MESSAGE_ID [--final] < text").positional[0])
+      const text = await messageText()
+      if (!await live(false)) stopped(UNAVAILABLE_MESSAGING)
+      return call({ op: "reply", callerAgentId, messageId, text, final })
+    }
+    case "messages": {
+      const callerAgentId = messageCaller(), closing = argv[1] === "close"
+      const positional = parse(closing ? argv.slice(1) : argv, [], closing ? 1 : 0, MESSAGES_USAGE).positional
+      const operation: LiveOperation = closing ? { op: "message-close", callerAgentId, messageId: messageRef(positional[0]) } : { op: "messages", callerAgentId }
+      if (!await live(false)) stopped(UNAVAILABLE_MESSAGING)
       return call(operation)
     }
     case "log": {
