@@ -425,3 +425,87 @@ test("respond numbers replies, and a final one closes the record with a received
   await w.queues.outbox.remove((await w.queues.outbox.list()).map(item => item.key))
   assert.equal(await w.exchange.empty(), true)
 })
+
+test("a request retried after its entry left the inbox is known, and one retried after a failed inbox write is stored once", async () => {
+  const w = await world(), receiver = randomUUID()
+  w.live.add(receiver)
+  const item = requestItem({ receiver: { agentId: receiver } })
+  await w.exchange.store(item, SCOUT)
+  await w.queues.inbox.remove(receiver, [item.key])
+  await w.records.received.update(item.key.messageId, value => { value.state = "open"; value.replies = 1 })
+  await w.queues.seen.forget(beta, [item.key])
+  assert.deepEqual(await w.exchange.store(item, { name: "other", host: "beta" }), { state: "known", reason: null })
+  const record = await w.records.received.get(item.key.messageId)
+  assert.equal(record?.state, "open")
+  assert.equal(record?.replies, 1)
+  assert.deepEqual(record?.from, SCOUT)
+  assert.deepEqual(await w.queues.inbox.list(receiver), [])
+  assert.equal(await w.queues.seen.has(beta, item.key), true)
+  const add = w.queues.inbox.add
+  let failing = true
+  w.queues.inbox.add = async (agentId, value, from) => {
+    if (failing) { failing = false; throw new Error("disk full") }
+    return add(agentId, value, from)
+  }
+  const second = requestItem({ receiver: { agentId: receiver } })
+  await assert.rejects(w.exchange.store(second, SCOUT), { message: "disk full" })
+  assert.equal((await w.records.received.get(second.key.messageId))?.state, "delivering")
+  assert.deepEqual(await w.exchange.store(second, SCOUT), { state: "stored", reason: null })
+  assert.deepEqual((await w.queues.inbox.list(receiver)).map(entry => entry.item.key), [second.key])
+})
+
+test("a settle that fails keeps the item for the next pass, and a failed move in one group does not stop another", async () => {
+  const w = await world(), a = randomUUID(), b = randomUUID(), c = randomUUID()
+  w.live.add(b)
+  w.live.add(c)
+  const first = await send(w, a, { agentId: b, hostId: own, host: "laptop", name: null }), second = await send(w, a, { agentId: c, hostId: own, host: "laptop", name: null })
+  const update = w.records.sent.update
+  let failing = true
+  w.records.sent.update = async (messageId, change) => {
+    if (failing && messageId === first.key.messageId) { failing = false; throw new Error("disk full") }
+    return update(messageId, change)
+  }
+  await w.exchange.moveLocal()
+  assert.deepEqual((await w.queues.outbox.list()).map(item => item.key), [first.key])
+  assert.equal((await w.records.sent.get(first.key.messageId))?.state, "sending")
+  assert.equal((await w.records.sent.get(second.key.messageId))?.state, "accepted")
+  assert.deepEqual((await w.queues.inbox.list(c)).map(entry => entry.item.key), [second.key])
+  assert.ok(w.events.some(event => event.type === "message_move_failed" && event.messageId === first.key.messageId && event.error === "disk full"))
+  await w.exchange.moveLocal()
+  assert.deepEqual(await w.queues.outbox.list(), [])
+  assert.equal((await w.records.sent.get(first.key.messageId))?.state, "accepted")
+  assert.deepEqual((await w.queues.inbox.list(b)).map(entry => entry.item.key), [first.key])
+})
+
+test("moveLocal turns a permanent refusal into a failed reply for the sender and moves on", async () => {
+  const w = await world(), a = randomUUID(), b = randomUUID()
+  w.live.add(b)
+  const toB = { agentId: b, hostId: own, host: "laptop", name: "hubble" }
+  const first = await send(w, a, toB), second = await send(w, a, toB)
+  w.children.add(b)
+  await w.exchange.moveLocal()
+  assert.deepEqual(await w.queues.outbox.list(), [])
+  for (const item of [first, second]) {
+    const record = await w.records.sent.get(item.key.messageId)
+    assert.equal(record?.state, "closed")
+    assert.equal(record?.outcome, "failed")
+  }
+  const entries = await w.queues.inbox.list(a)
+  assert.deepEqual(entries.map(entry => [entry.item.key.messageId, entry.item.final, entry.item.status, entry.item.text]), [[first.key.messageId, true, "failed", CHILDREN_REFUSED], [second.key.messageId, true, "failed", CHILDREN_REFUSED]])
+  assert.deepEqual(entries[0]?.from, { name: "hubble", host: "laptop" })
+  assert.deepEqual(await w.queues.inbox.list(b), [])
+})
+
+test("flushed settles when a first attempt's move fails", async () => {
+  const w = await world(), sender = randomUUID()
+  const item = await send(w, sender, { agentId: randomUUID(), hostId: beta, host: "beta", name: null })
+  const gate = deferred<void>(), reached = deferred<void>()
+  w.records.sent.update = async () => { reached.resolve(); await gate.promise; throw new Error("disk full") }
+  const attempt = w.exchange.firstAttempt(item, async () => ({ state: "stored", reason: null }))
+  await reached.promise
+  const flushed = w.exchange.flushed()
+  gate.resolve()
+  await assert.rejects(attempt, { message: "disk full" })
+  await flushed
+  assert.deepEqual((await w.queues.outbox.list()).map(value => value.key), [item.key])
+})

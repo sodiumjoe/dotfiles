@@ -65,7 +65,7 @@ export function createExchange(input: ExchangeInput): Exchange {
   const inFlight = (item: MessageItem): boolean => flight.has(keyString(item.key))
   const describe = (key: ItemKey): Record<string, unknown> => ({ messageId: key.messageId, kind: key.kind, n: key.n })
 
-  async function remember(item: MessageItem, state: "stored" | "dropped"): Promise<StoreResult> {
+  async function remember(item: MessageItem, state: "stored" | "known" | "dropped"): Promise<StoreResult> {
     await queues.seen.add(itemSource(item), item.key)
     input.changed()
     return { state, reason: null }
@@ -78,11 +78,14 @@ export function createExchange(input: ExchangeInput): Exchange {
 
   async function storeRequest(item: MessageItem, from: FromLabel): Promise<StoreResult> {
     const { key } = item, receiver = item.receiver.agentId
+    const existing = await records.received.get(key.messageId)
+    if (existing && (existing.receiverAgentId !== receiver || existing.sender.hostId !== key.senderHostId || existing.sender.agentId !== key.senderAgentId)) return invalid()
+    if (existing && existing.state !== "delivering") return remember(item, "known")
     if ((await records.host()).pool === true || await input.child(receiver)) throw new RequestError("INVALID", CHILDREN_REFUSED)
     if (!await input.restorable(receiver)) return { state: "gone", reason: unknownAgent(receiver, await input.hostLabel()) }
     if (await queues.inbox.requests(receiver) >= INBOX_REQUESTS) throw new RequestError("BUSY", inboxFull(receiver, await input.hostLabel()))
     const at = stamp()
-    await records.received.put({ version: 1, messageId: key.messageId, receiverAgentId: receiver, sender: { hostId: key.senderHostId, agentId: key.senderAgentId }, from, hop: item.hop, state: "delivering", handling: null, repliedInTurn: false, replies: 0, attributed: [], notices: 0, createdAt: at, activityAt: at, closedReason: null })
+    if (!existing) await records.received.put({ version: 1, messageId: key.messageId, receiverAgentId: receiver, sender: { hostId: key.senderHostId, agentId: key.senderAgentId }, from, hop: item.hop, state: "delivering", handling: null, repliedInTurn: false, replies: 0, attributed: [], notices: 0, createdAt: at, activityAt: at, closedReason: null })
     await queues.inbox.add(receiver, item, from)
     return remember(item, "stored")
   }
@@ -138,9 +141,9 @@ export function createExchange(input: ExchangeInput): Exchange {
     const sent = await records.sent.get(messageId)
     if (sent && sent.state !== "closed" && !await records.tombstones.has("sent", messageId)) {
       const at = stamp()
-      await records.sent.update(messageId, value => { value.state = "closed"; value.outcome = "failed"; value.activityAt = at })
       const item: MessageItem = { key: { senderHostId: hostId, senderAgentId: sent.senderAgentId, messageId, kind: "reply", n: sent.replies + 1 }, receiver: { hostId: sent.to.hostId, agentId: sent.to.agentId }, seq: 0, createdAt: at, hop: sent.hop, nonce: newNonce(reason), text: reason, final: true, status: "failed", stopReason: null, dropped: 0, count: 0 }
       await queues.inbox.add(sent.senderAgentId, item, { name: sent.to.name, host: sent.to.host })
+      await records.sent.update(messageId, value => { value.state = "closed"; value.outcome = "failed"; value.activityAt = at })
     }
     await records.tombstones.add("sent", messageId)
     input.changed()
@@ -163,9 +166,9 @@ export function createExchange(input: ExchangeInput): Exchange {
   async function movedNow(outcomes: MoveOutcome[]): Promise<void> {
     for (const outcome of outcomes) {
       const { key } = outcome
-      await queues.outbox.remove([key])
       if (key.kind === "request") await settleRequest(outcome)
       else if (towardSender(key.kind) && !accepted(outcome.state)) input.log?.({ type: "message_reply_dropped", ...describe(key), state: outcome.state, reason: outcome.reason })
+      await queues.outbox.remove([key])
     }
     if (outcomes.length > 0) input.changed()
   }
@@ -173,17 +176,27 @@ export function createExchange(input: ExchangeInput): Exchange {
   const store = (item: MessageItem, from: FromLabel): Promise<StoreResult> => queued(() => storeNow(item, from))
   const moved = (outcomes: MoveOutcome[]): Promise<void> => queued(() => movedNow(outcomes))
 
+  async function moveOne(item: MessageItem): Promise<void> {
+    let outcome: MoveOutcome
+    try {
+      const result = await store(item, await input.label(producer(item)))
+      outcome = { key: item.key, state: result.state, reason: result.reason }
+    } catch (error) {
+      if (!(error instanceof RequestError) || error.code !== "INVALID") throw error
+      outcome = { key: item.key, state: "refused", reason: error.message }
+    }
+    await moved([outcome])
+  }
+
   async function moveOwn(): Promise<void> {
     const items = (await queues.outbox.list()).filter(item => itemDestination(item).hostId === hostId)
     for (const group of groups(items)) {
       for (const item of group) {
         if (inFlight(item)) break
-        let result: StoreResult
-        try { result = await store(item, await input.label(producer(item))) } catch (error) {
+        try { await moveOne(item) } catch (error) {
           input.log?.({ type: "message_move_failed", ...describe(item.key), error: errorText(error) })
           break
         }
-        await moved([{ key: item.key, state: result.state, reason: result.reason }])
       }
     }
   }
@@ -265,7 +278,7 @@ export function createExchange(input: ExchangeInput): Exchange {
     flushed: async () => {
       for (;;) {
         const pending = [tail, moving, ...settling]
-        await Promise.all(pending)
+        await Promise.allSettled(pending)
         if (pending[0] === tail && pending[1] === moving && settling.size === 0) return
       }
     },
