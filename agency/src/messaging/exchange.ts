@@ -101,6 +101,7 @@ export function createExchange(input: ExchangeInput): Exchange {
       return remember(item, "dropped")
     }
     if (sent.state === "closed") return drop(item)
+    if (key.kind === "reply" && key.n <= (sent.delivered ?? 0)) return remember(item, "known")
     const closes = key.kind === "reply" && item.final
     await queues.inbox.add(sender, item, from)
     const at = stamp()

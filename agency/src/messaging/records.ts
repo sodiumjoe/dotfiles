@@ -3,7 +3,7 @@ import { parseAddress, type AgentAddress } from "../names/hub.js"
 import { createJsonFiles, type JsonFiles } from "./files.js"
 import { RETAIN_MS, parseFrom, type FromLabel, type Party } from "./model.js"
 
-export type SentRecord = { version: 1; messageId: string; senderAgentId: string; to: AgentAddress; hop: number; state: "sending" | "accepted" | "closed"; outcome: "replied" | "failed" | "expired" | "closed" | null; replies: number; notices: number; approvalAt: string | null; createdAt: string; activityAt: string }
+export type SentRecord = { version: 1; messageId: string; senderAgentId: string; to: AgentAddress; hop: number; state: "sending" | "accepted" | "closed"; outcome: "replied" | "failed" | "expired" | "closed" | null; replies: number; delivered?: number; notices: number; approvalAt: string | null; createdAt: string; activityAt: string }
 export type ClosedReason = "replied" | "closed" | "expired" | "gone" | "removed" | "failed" | "interrupted"
 export type ReceivedRecord = { version: 1; messageId: string; receiverAgentId: string; sender: Party; from: FromLabel; hop: number; state: "delivering" | "working" | "awaiting" | "open" | "closed"; handling: string | null; repliedInTurn: boolean; replies: number; attributed: string[]; notices: number; createdAt: string; activityAt: string; closedReason: ClosedReason | null }
 export type HostState = { version: 1; hubHostId: string | null; pool: boolean | null; removed: Record<string, string>; at: string | null }
@@ -39,7 +39,7 @@ const attempt = (check: () => unknown): boolean => { try { check(); return true 
 
 function isSent(value: unknown): value is SentRecord {
   return object(value) && value.version === 1 && uuid(value.messageId) && uuid(value.senderAgentId) && attempt(() => parseAddress(value.to)) && count(value.hop) &&
-    member(SENT_STATES, value.state) && (value.outcome === null || member(OUTCOMES, value.outcome)) && count(value.replies) && count(value.notices) &&
+    member(SENT_STATES, value.state) && (value.outcome === null || member(OUTCOMES, value.outcome)) && count(value.replies) && (value.delivered === undefined || count(value.delivered)) && count(value.notices) &&
     (value.approvalAt === null || text(value.approvalAt)) && text(value.createdAt) && text(value.activityAt)
 }
 

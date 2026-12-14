@@ -57,8 +57,10 @@ export function createDelivery(input: DeliveryInput): Delivery {
   const setWaiting = (agentId: string, entry: InboxEntry): Promise<InboxEntry | null> => queues.inbox.update(agentId, entry.item.key, value => { value.state = "waiting"; value.generation = null })
 
   async function leave(agentId: string, entry: InboxEntry): Promise<void> {
-    if (closing(entry)) await records.sent.remove(entry.item.key.messageId)
-    await queues.inbox.remove(agentId, [entry.item.key])
+    const { key } = entry.item
+    if (closing(entry)) await records.sent.remove(key.messageId)
+    else if (key.kind === "reply") await records.sent.update(key.messageId, value => { value.delivered = Math.max(value.delivered ?? 0, key.n) })
+    await queues.inbox.remove(agentId, [key])
   }
 
   const carried = (agentId: string, messageId: string): boolean => {

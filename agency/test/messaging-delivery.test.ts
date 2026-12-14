@@ -248,6 +248,26 @@ test("a reply for a sender whose restore fails permanently is dropped and logged
   assert.deepEqual(w.restores, [sender])
 })
 
+test("a reply stored before a crash that skipped its seen key is not delivered twice when its source retries", async t => {
+  const w = await unit(t), sender = randomUUID(), receiver = randomUUID()
+  w.live(sender)
+  const item = replyItem({ sender: { hostId: w.own, agentId: sender }, receiver: { agentId: receiver } })
+  await w.records.sent.put(sentRecord({ messageId: item.key.messageId, senderAgentId: sender, to: { agentId: receiver, hostId: beta, host: "beta", name: null }, state: "accepted" }))
+  const update = w.records.sent.update
+  w.records.sent.update = async () => { w.records.sent.update = update; throw new Error("crash") }
+  await assert.rejects(w.exchange.store(item, SCOUT), { message: "crash" })
+  assert.equal(await w.queues.seen.has(beta, item.key), false)
+  await w.delivery.run()
+  assert.deepEqual(w.submits.map(value => value.text), [replyPrompt(item, SCOUT)])
+  assert.deepEqual(await w.queues.inbox.list(sender), [])
+  assert.deepEqual(await w.exchange.store(item, SCOUT), { state: "known", reason: null })
+  assert.deepEqual(await w.queues.inbox.list(sender), [])
+  await w.delivery.run()
+  assert.equal(w.submits.length, 1)
+  const next = { ...item, key: { ...item.key, n: 2 } }
+  assert.deepEqual(await w.exchange.store(next, SCOUT), { state: "stored", reason: null })
+})
+
 test("a target whose session file is gone gets its request closed with a failed reply", async t => {
   const w = await unit(t), agentId = randomUUID()
   w.indexed.add(agentId)
