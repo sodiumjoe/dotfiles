@@ -5,6 +5,7 @@ describe("Agency child permission prompts", function()
     local f, writer, timeouts
     local control = require("fixtures.agency_control")
     local CHILD, BOX = "1a2b3c4d-0000-4000-8000-000000000009", "climate-agency-0a1f"
+    local RECEIVER, MESSAGE = "5e6f7a8b-0000-4000-8000-000000000011", "7f3e9a1c-0000-4000-8000-000000000010"
     local WITHDRAWN, UNKNOWN = "answered elsewhere or withdrawn", "outcome unknown: check :AgencyPermissions"
     before_each(function()
         f = require("fixtures.agency_native").new()
@@ -18,8 +19,8 @@ describe("Agency child permission prompts", function()
     after_each(function()
         f.close()
     end)
-    local function ref(n)
-        return { hostId = string.rep("c", 64), target = { agentId = CHILD, handlerGeneration = control.id(7), providerGeneration = control.id(8) },
+    local function ref(n, agent)
+        return { hostId = string.rep("c", 64), target = { agentId = agent or CHILD, handlerGeneration = control.id(7), providerGeneration = control.id(8) },
             permissionId = "permission-" .. n, revision = 1 }
     end
     local function offer(n, fields)
@@ -27,8 +28,14 @@ describe("Agency child permission prompts", function()
             options = { { optionId = "reject", name = "Reject once", kind = "reject_once" }, { optionId = "allow", name = "Allow once", kind = "allow_once" } },
             originCwd = "/work/child", toolCallId = "child-tool-" .. n, kind = vim.NIL, childId = CHILD, box = BOX }, fields or {})
     end
-    local function id(n)
-        return "agency-child:" .. require("sodium.agency.permissions").key(ref(n))
+    local function id(n, agent)
+        return "agency-child:" .. require("sodium.agency.permissions").key(ref(n, agent))
+    end
+    local function message(n)
+        return offer(n, { ref = ref(n, RECEIVER), title = "Run query", childId = RECEIVER, childName = "hubble", box = "laptop", messageId = MESSAGE })
+    end
+    local function declare(messages)
+        f.client.capabilities = { _meta = { agency = { childPermissions = true, messagePermissions = messages or nil } } }
     end
     local function push(offers, fields, manager)
         manager = manager or f.manager
@@ -288,6 +295,43 @@ describe("Agency child permission prompts", function()
         assert.are.equal("completed", writer.tool_call_blocks["agency-child-more:" .. CHILD].status)
     end)
 
+    it("does not draw a message offer for an editor that declared only child permissions", function()
+        declare(false)
+        push({ offer(1), message(2) }, { more = { { childId = RECEIVER, box = "laptop", count = 2, messageId = MESSAGE } } })
+        assert.is_not_nil(find("child 1a2b3c4d · climate-agency-0a1f · Run tests 1"))
+        assert.is_nil(find("message "))
+        assert.are.equal(1, vim.tbl_count(f.manager.permission_manager.pending))
+        assert.is_nil(writer.tool_call_blocks["agency-child-more:message:" .. MESSAGE])
+    end)
+
+    it("draws a message offer with its label and sends the decision", function()
+        declare(true)
+        push({ message(1) })
+        assert.is_not_nil(find("message 7f3e9a1c · hubble · laptop · Run query"))
+        assert.is_not_nil(f.manager.permission_manager.pending[id(1, RECEIVER)])
+        press("1")
+        local sent = decisions()
+        assert.are.equal(1, #sent)
+        assert.are.same({ sessionId = f.manager.session_id, ref = ref(1, RECEIVER), optionId = "allow" }, sent[1].params)
+        f.client:_handle_message({ id = sent[1].id, error = { code = -32000, message = "not your child", data = { agency = { code = "NOT_FOUND", message = "not your child" } } } })
+        f.flush()
+        local drawn = writer.tool_call_blocks[id(1, RECEIVER)]
+        assert.are.equal("failed", drawn.status)
+        assert.is_true(vim.tbl_contains(drawn.body, "not your message"))
+    end)
+
+    it("keeps a message's overflow line apart from a child's", function()
+        declare(true)
+        push({}, { more = { { childId = CHILD, box = BOX, count = 2 }, { childId = CHILD, box = "laptop", count = 3, messageId = MESSAGE } } })
+        assert.are.equal("pending", writer.tool_call_blocks["agency-child-more:" .. CHILD].status)
+        assert.are.equal("pending", writer.tool_call_blocks["agency-child-more:message:" .. MESSAGE].status)
+        assert.is_not_nil(find("2 more prompts for this child: use :AgencyPermissions"))
+        assert.is_not_nil(find("3 more prompts for this message: use :AgencyPermissions"))
+        push({}, { more = { { childId = CHILD, box = BOX, count = 2 } } })
+        assert.are.equal("pending", writer.tool_call_blocks["agency-child-more:" .. CHILD].status)
+        assert.are.equal("completed", writer.tool_call_blocks["agency-child-more:message:" .. MESSAGE].status)
+    end)
+
     it("declares the child permission capability in initialize", function()
         local Transport, sent = require("agentic.acp.acp_transport"), {}
         local create = Transport.create_stdio_transport
@@ -302,5 +346,21 @@ describe("Agency child permission prompts", function()
         assert.is_true(ok, err)
         assert.are.equal("initialize", sent[1].method)
         assert.is_true(sent[1].params.clientCapabilities._meta.agency.childPermissions)
+    end)
+
+    it("declares the message permission capability in initialize", function()
+        local Transport, sent = require("agentic.acp.acp_transport"), {}
+        local create = Transport.create_stdio_transport
+        Transport.create_stdio_transport = function(_, callbacks)
+            return { start = function() callbacks.on_state_change("connected") end,
+                send = function(_, data) sent[#sent + 1] = vim.json.decode(data) end, stop = function() end }
+        end
+        local ok, err = pcall(function()
+            require("sodium.agency.client").class:new({ name = "Agency", command = "true", args = {} }, function() end)
+        end)
+        Transport.create_stdio_transport = create
+        assert.is_true(ok, err)
+        assert.are.equal("initialize", sent[1].method)
+        assert.is_true(sent[1].params.clientCapabilities._meta.agency.messagePermissions)
     end)
 end)

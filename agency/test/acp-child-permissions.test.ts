@@ -31,7 +31,7 @@ function stubCore(agents: string[], clients: PermissionClient[]): LiveCore {
   } as unknown as LiveCore
 }
 
-async function editor(input: { offers: OfferStore; agents: string[]; capable: boolean; decided?: Array<[ParentLink, PermissionRef, string]> }) {
+async function editor(input: { offers: OfferStore; agents: string[]; capable: boolean; messages?: boolean; decided?: Array<[ParentLink, PermissionRef, string]> }) {
   const frames: JsonObject[] = [], clients: PermissionClient[] = []
   let next = 0
   const router = createLiveRouter({ core: stubCore(input.agents, clients), connectionId: randomUUID(), send: frame => frames.push(frame), hostId: own, offers: input.offers,
@@ -41,7 +41,8 @@ async function editor(input: { offers: OfferStore; agents: string[]; capable: bo
     await router.receive({ jsonrpc: "2.0", id: requestId, method, params })
     return frames.find(frame => frame.id === requestId)!
   }
-  await request("initialize", { protocolVersion: 1, ...(input.capable ? { clientCapabilities: capable } : {}) })
+  const capabilities = input.messages ? { _meta: { agency: { childPermissions: true, messagePermissions: true } } } : capable
+  await request("initialize", { protocolVersion: 1, ...(input.capable ? { clientCapabilities: capabilities } : {}) })
   for (const agentId of input.agents) await request("session/load", { sessionId: "agency:" + agentId, cwd: "/work", mcpServers: [] })
   const pushes = (): JsonObject[] => frames.filter(frame => frame.method === "agency/child_permissions").map(frame => frame.params as JsonObject)
   return { router, request, pushes, clients }
@@ -99,6 +100,22 @@ test("child_decide forwards an offered ref and returns the outcome", async () =>
   const reply = await e.request("agency/child_decide", { sessionId: "agency:" + parent, ref: held.ref as unknown as JsonObject, optionId: "allow" })
   assert.deepEqual(reply.result, { state: "decided", outcome: "applied", optionId: "allow" })
   assert.deepEqual(decided, [[{ hostId: own, agentId: parent }, held.ref, "allow"]])
+})
+
+test("message offers reach only editors that declared message permissions", async () => {
+  const offers = createOfferStore(), parent = randomUUID(), child = randomUUID(), receiver = randomUUID(), messageId = randomUUID(), decided: Array<[ParentLink, PermissionRef, string]> = []
+  const held = offer(child), message: ParentOffer = { ...offer(receiver), childName: "hubble", messageId }
+  const plain = { childId: child, box, count: 2 }, extra = { childId: receiver, box, count: 3, messageId }
+  offers.apply({ ...set(parent, [held, message]), more: [plain, extra] })
+  const binding = { agentId: parent, handlerGeneration, providerGeneration: parent }
+  const children = await editor({ offers, agents: [parent], capable: true })
+  assert.deepEqual(children.pushes(), [{ sessionId: "agency:" + parent, binding, offers: [held], more: [plain], reason: null }])
+  const both = await editor({ offers, agents: [parent], capable: true, messages: true, decided })
+  assert.deepEqual(both.pushes(), [{ sessionId: "agency:" + parent, binding, offers: [held, message], more: [plain, extra], reason: null }])
+  const reply = await both.request("agency/child_decide", { sessionId: "agency:" + parent, ref: message.ref as unknown as JsonObject, optionId: "allow" })
+  assert.deepEqual(reply.result, { state: "decided", outcome: "applied", optionId: "allow" })
+  assert.deepEqual(decided, [[{ hostId: own, agentId: parent }, message.ref, "allow"]])
+  children.router.close(); both.router.close()
 })
 
 test("clearing the store sends the reason to bound editors", async () => {

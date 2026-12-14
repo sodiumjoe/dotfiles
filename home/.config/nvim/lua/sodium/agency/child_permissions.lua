@@ -15,7 +15,16 @@ local function list(value)
     return type(value) == "table" and value or {}
 end
 
-local function outcome(err, envelope, name)
+local function messages_allowed()
+    local client = require("agentic.acp.agent_instance").get_instance("agency")
+    return client ~= nil and vim.tbl_get(client, "capabilities", "_meta", "agency", "messagePermissions") == true
+end
+
+local function shown(entry, messages)
+    return entry.messageId == nil or messages and type(entry.messageId) == "string"
+end
+
+local function outcome(err, envelope, name, missing)
     if not err then
         local result = envelope.result.outcome
         if result == "applied" then
@@ -30,7 +39,7 @@ local function outcome(err, envelope, name)
         return "failed", WITHDRAWN
     end
     if err.code == "NOT_FOUND" then
-        return "failed", "not your child"
+        return "failed", missing
     end
     if err.code == "UNAVAILABLE" and type(err.message) == "string" and err.message:find("not connected to the laptop", 1, true) then
         return "failed", "not connected to the laptop", true
@@ -62,7 +71,8 @@ local function decide(manager, id, key, offer)
                     or not vim.api.nvim_buf_is_valid(writer.bufnr) then
                     return
                 end
-                local status, line, retry = outcome(err, envelope, option_name(offer, option_id))
+                local status, line, retry = outcome(err, envelope, option_name(offer, option_id),
+                    offer.messageId and "not your message" or "not your child")
                 writer:update_tool_call_block({ tool_call_id = id, status = status, body = { line } })
                 if retry then
                     marks[key] = nil
@@ -77,10 +87,17 @@ local function offer_request(manager, id, key, offer)
     return request, decide(manager, id, key, offer)
 end
 
+local function label(offer)
+    local named = type(offer.childName) == "string"
+    if offer.messageId then
+        return "message " .. offer.messageId:sub(1, 8) .. " · " .. (named and offer.childName or offer.childId:sub(1, 8)) .. " · " .. offer.box .. " · " .. offer.title
+    end
+    return "child " .. (named and offer.childName .. " (" .. offer.childId:sub(1, 8) .. ")" or offer.childId:sub(1, 8)) .. " · " .. offer.box .. " · " .. offer.title
+end
+
 local function draw(manager, id, key, offer)
     Stream.flush(manager)
-    manager.message_writer:write_tool_call_block({ tool_call_id = id, kind = "other",
-        argument = "child " .. (type(offer.childName) == "string" and offer.childName .. " (" .. offer.childId:sub(1, 8) .. ")" or offer.childId:sub(1, 8)) .. " · " .. offer.box .. " · " .. offer.title, status = "pending",
+    manager.message_writer:write_tool_call_block({ tool_call_id = id, kind = "other", argument = label(offer), status = "pending",
         body = offer.summary ~= "" and vim.split(offer.summary, "\n", { plain = true }) or nil })
     local request, callback = offer_request(manager, id, key, offer)
     require("agentic.utils.hooks").invoke("on_request_permission", { request = request, session_id = manager.session_id,
@@ -88,21 +105,21 @@ local function draw(manager, id, key, offer)
     manager.permission_manager:add_request(request, callback)
 end
 
-local function valid(offer)
+local function valid(offer, messages)
     if type(offer) ~= "table" or type(offer.childId) ~= "string" or type(offer.box) ~= "string" or type(offer.title) ~= "string"
-        or type(offer.summary) ~= "string" or type(offer.options) ~= "table" or #offer.options == 0 then
+        or type(offer.summary) ~= "string" or type(offer.options) ~= "table" or #offer.options == 0 or not shown(offer, messages) then
         return nil
     end
     local ok, key = pcall(require("sodium.agency.permissions").key, offer.ref)
     return ok and key or nil
 end
 
-local function render_offers(manager, set)
+local function render_offers(manager, set, messages)
     local writer, permissions = manager.message_writer, manager.permission_manager
     local live, answered = manager._agency_child_live, manager._agency_child_answered
     local current, ordered = {}, {}
     for _, offer in ipairs(list(set.offers)) do
-        local key = valid(offer)
+        local key = valid(offer, messages)
         if key and not current[key] then
             current[key], ordered[#ordered + 1] = offer, key
         end
@@ -134,17 +151,25 @@ local function render_offers(manager, set)
     end
 end
 
-local function render_more(manager, set)
-    local writer, shown = manager.message_writer, {}
+local function more_block(entry)
+    if entry.messageId then
+        return MORE .. "message:" .. entry.messageId, entry.count .. " more prompts for this message: use :AgencyPermissions",
+            "message " .. entry.messageId:sub(1, 8) .. " · " .. entry.childId:sub(1, 8) .. " · " .. entry.box
+    end
+    return MORE .. entry.childId, entry.count .. " more prompts for this child: use :AgencyPermissions", "child " .. entry.childId:sub(1, 8) .. " · " .. entry.box
+end
+
+local function render_more(manager, set, messages)
+    local writer, drawn = manager.message_writer, {}
     for _, entry in ipairs(list(set.more)) do
-        if type(entry) == "table" and type(entry.childId) == "string" and type(entry.box) == "string" and type(entry.count) == "number" then
-            local id, line = MORE .. entry.childId, entry.count .. " more prompts for this child: use :AgencyPermissions"
+        if type(entry) == "table" and type(entry.childId) == "string" and type(entry.box) == "string" and type(entry.count) == "number"
+            and shown(entry, messages) then
+            local id, line, argument = more_block(entry)
             local block = writer.tool_call_blocks[id]
-            shown[id] = true
+            drawn[id] = true
             if not block or finished(block) then
                 Stream.flush(manager)
-                writer:write_tool_call_block({ tool_call_id = id, kind = "other", argument = "child " .. entry.childId:sub(1, 8) .. " · " .. entry.box,
-                    status = "pending", body = { line } })
+                writer:write_tool_call_block({ tool_call_id = id, kind = "other", argument = argument, status = "pending", body = { line } })
             elseif not vim.deep_equal(block.body, { line }) then
                 block.body = nil
                 writer:update_tool_call_block({ tool_call_id = id, body = { line } })
@@ -153,11 +178,11 @@ local function render_more(manager, set)
     end
     for id in pairs(manager._agency_child_more) do
         local block = writer.tool_call_blocks[id]
-        if not shown[id] and block and not finished(block) then
+        if not drawn[id] and block and not finished(block) then
             writer:update_tool_call_block({ tool_call_id = id, status = "completed" })
         end
     end
-    manager._agency_child_more = shown
+    manager._agency_child_more = drawn
 end
 
 function M.render(manager)
@@ -169,8 +194,9 @@ function M.render(manager)
     manager._agency_child_live = manager._agency_child_live or {}
     manager._agency_child_answered = manager._agency_child_answered or {}
     manager._agency_child_more = manager._agency_child_more or {}
-    render_offers(manager, set)
-    render_more(manager, set)
+    local messages = messages_allowed()
+    render_offers(manager, set, messages)
+    render_more(manager, set, messages)
 end
 
 function M.apply(manager, params)

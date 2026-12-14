@@ -52,8 +52,9 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
     return address
   })
   const childPermissions = (sessionId: string, binding: Binding, reason: string | null): void => {
-    const set = input.offers?.get(binding.target.agentId)
-    notify("agency/child_permissions", json({ sessionId, binding: binding.target, offers: set?.offers ?? [], more: set?.more ?? [], reason }))
+    const set = input.offers?.get(binding.target.agentId), offers = set?.offers ?? [], more = set?.more ?? []
+    const shown = <T extends { messageId?: string }>(entries: T[]): T[] => messagePrompts ? entries : entries.filter(entry => entry.messageId === undefined)
+    notify("agency/child_permissions", json({ sessionId, binding: binding.target, offers: shown(offers), more: shown(more), reason }))
   }
   const unwatch = input.offers?.watch((parentAgentId, reason) => {
     if (!prompts) return

@@ -829,7 +829,7 @@ function Client:new(config, on_ready)
 end
 
 function Client:_connect()
-    self.capabilities._meta = vim.tbl_deep_extend("force", self.capabilities._meta or {}, { agency = { childPermissions = true } })
+    self.capabilities._meta = vim.tbl_deep_extend("force", self.capabilities._meta or {}, { agency = { childPermissions = true, messagePermissions = true } })
     return ACPClient._connect(self)
 end
 
