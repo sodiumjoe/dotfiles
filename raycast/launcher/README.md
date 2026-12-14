@@ -9,10 +9,10 @@ The list has three sections: Applications, Chrome Tabs and Commands. Frequently 
 | Item | Enter | Other actions (Cmd+K) |
 |---|---|---|
 | Application | Open it | |
-| Chrome tab | Switch to it. If the tab has closed or moved to another page, open its URL instead. | Copy URL (Cmd+Shift+C), Copy as Markdown Link (Cmd+Shift+L), Close Tab (Ctrl+X) |
+| Chrome tab | Switch to it. If the listed tab has closed, switch to another tab with the same URL, or to the same tab if it has moved to another page on the same site. Otherwise open the URL. | Copy URL (Cmd+Shift+C), Copy as Markdown Link (Cmd+Shift+L), Close Tab (Ctrl+X) |
 | Command | Run it through its deeplink | |
 
-Close Tab only closes the tab if its URL still matches the listed one, so it never closes a tab that has changed since the list loaded.
+Close Tab only closes the tab if its URL still matches the listed one, so it doesn't close a tab that has changed since the list loaded. Incognito windows are left out of the list, so their tabs never reach Raycast's cache or ranking data.
 
 ## Setup
 
@@ -46,6 +46,7 @@ These need Raycast installed:
 - The list appears instantly on the second open, and tabs refresh in place.
 - Typing a tab title with no prefix finds the tab, and Enter switches to it.
 - A tab closed after the list opened falls back to opening its URL.
+- A Gmail or Jira tab that changed its own URL after the list was cached is switched to, not opened again.
 - Navigating a listed tab to another page and then using Close Tab on it shows the changed-tab toast and closes nothing.
 - Copy URL, Copy as Markdown Link and Close Tab each work.
 - Seed commands open after replacing their deeplinks. Check whether Raycast's deeplink confirmation appears every time.
