@@ -112,7 +112,8 @@ async function dispatch(request: { id: string | number; method?: string; params?
       try { await wait } finally { clearInterval(failure) }
     }
     if (text === "partial-held") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial:" } })
-    if (text === "held" || text === "partial-held") await new Promise<void>(resolve => {
+    if (text === "long-held") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "L".repeat(70000) } })
+    if (text === "held" || text === "partial-held" || text === "long-held") await new Promise<void>(resolve => {
       release = resolve
       const timer = setInterval(() => { void exists("release-prompt").then(ready => { if (ready) { clearInterval(timer); resolve() } }) }, 10)
       timer.unref()

@@ -31,7 +31,7 @@ function take(turn: Turn, event: ConversationEvent): void {
   }
 }
 
-const replyText = (turn: Turn): string => cutReply(turn.overlap ? (turn.text ? turn.text + "\n\n" + OVERLAP_NOTE : OVERLAP_NOTE) : turn.text)
+const replyText = (turn: Turn): string => !turn.overlap ? cutReply(turn.text) : turn.text ? cutReply(turn.text) + "\n\n" + OVERLAP_NOTE : OVERLAP_NOTE
 
 export function createHandling(input: HandlingInput): Handling {
   const { core, records, exchange, log } = input

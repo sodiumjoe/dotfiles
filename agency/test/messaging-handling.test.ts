@@ -15,7 +15,7 @@ import type { LiveCore } from "../src/live/core.js"
 import type { LiveAgent } from "../src/live/state.js"
 import { createExchange } from "../src/messaging/exchange.js"
 import { createHandling } from "../src/messaging/handling.js"
-import { HOP_LIMIT_REACHED, shortId, type FromLabel, type MessageItem } from "../src/messaging/model.js"
+import { HOP_LIMIT_REACHED, cutReply, shortId, type FromLabel, type MessageItem } from "../src/messaging/model.js"
 import { createQueues } from "../src/messaging/queues.js"
 import { createRecords } from "../src/messaging/records.js"
 
@@ -171,6 +171,23 @@ test("an editor prompt during the handling turn ends the reply text there and no
   assert.equal((await editor.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "echo" }] })).stopReason, "end_turn")
   await w.f.releasePrompts()
   assert.equal(w.body(await w.replyTo(w.A, M, "final reply 1")), "partial:\n\n" + NOTE)
+  await w.f.verifyZeroSurvivors()
+})
+
+test("the editor-prompt note survives a reply cut at its length limit", { timeout: 120000 }, async t => {
+  const w = await pair(t)
+  const M = await w.send(w.A, w.B, "long-held")
+  await w.reached(M)
+  await until(async () => ((await w.f.excerpt(w.B, 8)) as { turns: Turn[] }).turns.some(turn => turn.role === "agent" && turn.text.includes("LLLL")) ? true : undefined, 15000)
+  const editor = await w.f.connect()
+  await editor.request("initialize", initialize)
+  const sessionId = "agency:" + w.B
+  await editor.request("session/load", { sessionId, cwd: w.f.workspace, mcpServers: [] })
+  assert.equal((await editor.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "echo" }] })).stopReason, "end_turn")
+  await w.f.releasePrompts()
+  const head = `[Agency message ${shortId(M)} · final reply 1 ·`
+  const reply = await until(async () => (await w.f.providerRequests()).filter(frame => frame.method === "session/prompt").map(frame => (frame.params?.prompt as Array<{ text?: string }>).map(part => part.text ?? "").join("\n")).find(text => text.startsWith(head)), 30000)
+  assert.equal(w.body(reply), cutReply("L".repeat(70000)) + "\n\n" + NOTE)
   await w.f.verifyZeroSurvivors()
 })
 
