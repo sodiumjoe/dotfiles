@@ -13,14 +13,15 @@ import { createExchange, type Exchange } from "./exchange.js"
 import { createHandling } from "./handling.js"
 import { createLifecycle } from "./lifecycle.js"
 import { unreachable, type FromLabel } from "./model.js"
-import { answerMessageOp } from "./ops.js"
+import { answerMessageOp, type Hello } from "./ops.js"
 import { createQueues, type Queues } from "./queues.js"
 import { createRecords, markForgotten, type Records } from "./records.js"
 
-export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; watch(): () => void; tick(): void; forgotten(agentId: string): Promise<void>; removed(hostIds: string[]): Promise<void>; flushed(): Promise<void> }
+export type Messaging = { records: Records; queues: Queues; exchange: Exchange; commands: MessageCommands; answer(payload: Record<string, unknown>, context: BridgeContext): Promise<LiveReply>; hubKnown(): boolean; watch(): () => void; tick(): void; forgotten(agentId: string): Promise<void>; removed(hostIds: string[]): Promise<void>; flushed(): Promise<void> }
 export type MessagingInput = {
   root: string
   hostId: string
+  generation: string
   core: LiveCore
   outboxes: OutboxStore
   names: NameStore
@@ -28,6 +29,7 @@ export type MessagingInput = {
   resolve(target: string, scope: "local" | "any"): Promise<AgentAddress>
   environment(): LaunchEnvironment
   stopping(): boolean
+  identify?(context: BridgeContext): boolean
   now?(): number
   log?(event: { type: string } & Record<string, unknown>): void
 }
@@ -68,7 +70,28 @@ export function createMessaging(input: MessagingInput): Messaging {
     held: agentId => handling.held(agentId),
     ...(log ? { log } : {}),
   })
-  let ticking: Promise<void> = Promise.resolve()
+  let ticking: Promise<void> = Promise.resolve(), hubKnown = false
+  void records.host().then(state => { if (state.hubHostId !== null) hubKnown = true }, error => log?.({ type: "message_host_state_failed", message: errorText(error) }))
+  const hello = async (value: Hello, context: BridgeContext): Promise<JsonObject> => {
+    if (value.hubHostId === input.hostId) throw new RequestError("INVALID", "invalid message request")
+    const at = new Date(now()).toISOString()
+    let previous: string | null = null
+    const state = await records.setHost(host => {
+      if (host.hubHostId !== null && host.hubHostId !== value.hubHostId) previous = host.hubHostId
+      host.hubHostId = value.hubHostId
+      if (value.pool !== null) host.pool = value.pool
+      host.at = at
+    })
+    hubKnown = true
+    if (previous !== null) log?.({ type: "message_hub_changed", from: previous, to: value.hubHostId })
+    const added = [...new Set(value.removed)].filter(id => id !== input.hostId && !Object.hasOwn(state.removed, id))
+    if (added.length > 0) {
+      await lifecycle.removed(added)
+      await records.setHost(host => { for (const id of added) host.removed[id] ??= at })
+    }
+    const owner = context.source === "peer" && input.identify ? input.identify(context) : false
+    return { state: "hello", handlerGeneration: input.generation, empty: await exchange.empty(), owner }
+  }
   const step = async (restores: boolean): Promise<void> => {
     try { await exchange.moveLocal() } catch (error) { log?.({ type: "message_move_failed", message: errorText(error) }) }
     await delivery.run({ restores })
@@ -76,11 +99,13 @@ export function createMessaging(input: MessagingInput): Messaging {
   return {
     records, queues, exchange, commands,
     answer: (payload, context) => answerMessageOp(payload, {
+      hello,
       outgoing: async () => ({ state: "outgoing", items: await exchange.outgoing(), empty: await exchange.empty() }) as unknown as JsonObject,
       store: async (item, from) => ({ ...await exchange.store(item, from) }),
       moved: async outcomes => { await exchange.moved(outcomes); return { state: "marked" } },
       confirm: async (sourceHostId, keys) => { await exchange.confirm(sourceHostId, keys); return { state: "confirmed" } },
     }, context),
+    hubKnown: () => hubKnown,
     watch() {
       let watching = true
       void (async () => {

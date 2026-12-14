@@ -14,6 +14,9 @@ import { NOT_CONNECTED, OLD_LAPTOP } from "../src/names/naming.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
+import { CHILDREN_REFUSED } from "../src/messaging/model.js"
+import { createRecords } from "../src/messaging/records.js"
+import { beta, gamma, receivedRecord, requestItem } from "./messaging-support.js"
 
 async function remote(t: import("node:test").TestContext) {
   const f = await liveHandlerFixture(t), record = await f.handler(), hostId = f.paths.hostKey, spawnBridge = await fixtureBridgeSpawner()
@@ -189,5 +192,49 @@ test("forgetting a named agent on a connected devbox frees its name on the lapto
   assert.deepEqual(seen.slice(3), [{ op: "claim", agentId: b, name: null }])
   assert.deepEqual((await f.events()).filter(event => event.type === "name_release_failed").map(event => [event.agentId, event.message]), [[b, OLD_LAPTOP]])
   assert.equal((await createNameStore(f.paths.persistentRoot).list()).size, 0)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the laptop's hello through the bridge records the hub and pool marker and makes that bridge the relay owner, and a pool box refuses messaging", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, b = (await f.start()).agentId, hub = "e".repeat(64), records = createRecords(f.paths.persistentRoot)
+  const hello = (body: Record<string, unknown>) => transport.request("live-request", { op: "message-hello", hubHostId: hub, pool: false, removed: [], ...body }, { timeoutMs: 10000 }) as Promise<{ ok: boolean; result: { state: string; handlerGeneration: string; empty: boolean; owner: boolean }; error: { code: string; message: string } }>
+  const first = await hello({})
+  assert.ok(first.ok)
+  assert.deepEqual(first.result, { state: "hello", handlerGeneration: (await f.handler()).generation, empty: true, owner: true })
+  const state = await records.host()
+  assert.deepEqual([state.hubHostId, state.pool, typeof state.at], [hub, false, "string"])
+  assert.ok((await hello({ pool: null })).ok)
+  assert.equal((await records.host()).pool, false)
+  assert.ok((await hello({ pool: true })).ok)
+  assert.equal((await records.host()).pool, true)
+  assert.deepEqual(await f.failure(f.request({ op: "send", callerAgentId: a, target: b, text: "hi" })), { code: "INVALID", message: CHILDREN_REFUSED })
+  const item = requestItem({ sender: { hostId: beta }, receiver: { hostId: f.paths.hostKey, agentId: a } })
+  const stored = await transport.request("live-request", { op: "message-store", item, from: { name: "scout", host: "beta" } }, { timeoutMs: 10000 }) as { ok: boolean; error: { code: string; message: string } }
+  assert.deepEqual([stored.ok, stored.error.message], [false, CHILDREN_REFUSED])
+  const own = await hello({ hubHostId: f.paths.hostKey })
+  assert.deepEqual([own.ok, own.error.code], [false, "INVALID"])
+  assert.deepEqual([(await hello({ removed: Array.from({ length: 1025 }, () => beta) })).ok, (await hello({ pool: "yes" })).ok], [false, false])
+  assert.equal((await records.host()).hubHostId, hub)
+  const moved = "d".repeat(64)
+  assert.ok((await hello({ hubHostId: moved })).ok)
+  assert.equal((await records.host()).hubHostId, moved)
+  assert.deepEqual((await f.events()).filter(event => event.type === "message_hub_changed").map(event => [event.from, event.to]), [[hub, moved]])
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the laptop's hello applies each host removal once and records it", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot)
+  const received = receivedRecord({ receiverAgentId: a, sender: { hostId: gamma, agentId: randomUUID() } })
+  await records.received.put(received)
+  const hello = (removed: string[]) => transport.request("live-request", { op: "message-hello", hubHostId: "e".repeat(64), pool: false, removed }, { timeoutMs: 10000 }) as Promise<{ ok: boolean }>
+  assert.ok((await hello([gamma, gamma, f.paths.hostKey])).ok)
+  assert.deepEqual(Object.keys((await records.host()).removed), [gamma])
+  assert.deepEqual([(await records.received.get(received.messageId))?.state, (await records.received.get(received.messageId))?.closedReason, await records.tombstones.has("received", received.messageId)], ["closed", "removed", true])
+  assert.ok((await hello([gamma])).ok)
+  assert.equal((await f.events()).filter(event => event.type === "message_hosts_removed").length, 1)
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

@@ -8,8 +8,9 @@ import type { MoveOutcome } from "./exchange.js"
 import { parseFrom, parseItem, parseKey, type FromLabel, type ItemKey, type MessageItem } from "./model.js"
 
 export const MESSAGE_OPS = ["message-hello", "message-outgoing", "message-store", "message-moved", "message-confirm", "message-offers"]
+export type Hello = { hubHostId: string; pool: boolean | null; removed: string[] }
 export type MessageHandlers = {
-  hello?(value: JsonObject, context: BridgeContext): Promise<JsonObject>
+  hello?(hello: Hello, context: BridgeContext): Promise<JsonObject>
   outgoing(): Promise<JsonObject>
   store(item: MessageItem, from: FromLabel): Promise<JsonObject>
   moved(outcomes: MoveOutcome[]): Promise<JsonObject>
@@ -17,7 +18,7 @@ export type MessageHandlers = {
   offers?(): Promise<JsonObject>
 }
 
-const LIST_LIMIT = 64, REASON_BYTES = 4096
+const LIST_LIMIT = 64, REMOVED_LIMIT = 1024, REASON_BYTES = 4096
 const HOST_ID = /^[0-9a-f]{64}$/
 const OUTCOME_STATES: readonly string[] = ["stored", "known", "dropped", "gone", "refused"]
 
@@ -27,7 +28,14 @@ function exact(value: Record<string, unknown>, keys: readonly string[]): void {
   const own = Object.keys(value)
   if (own.length !== keys.length || !keys.every(key => own.includes(key))) invalid()
 }
-const list = (raw: unknown): unknown[] => Array.isArray(raw) && raw.length <= LIST_LIMIT ? raw : invalid()
+const list = (raw: unknown, limit = LIST_LIMIT): unknown[] => Array.isArray(raw) && raw.length <= limit ? raw : invalid()
+const hostId = (raw: unknown): string => typeof raw === "string" && HOST_ID.test(raw) ? raw : invalid()
+
+function parseHello(value: Record<string, unknown>): Hello {
+  exact(value, ["op", "hubHostId", "pool", "removed"])
+  if (value.pool !== null && typeof value.pool !== "boolean") invalid()
+  return { hubHostId: hostId(value.hubHostId), pool: value.pool as boolean | null, removed: list(value.removed, REMOVED_LIMIT).map(hostId) }
+}
 
 function parseOutcome(raw: unknown): MoveOutcome {
   const value = object(raw)
@@ -39,14 +47,13 @@ function parseOutcome(raw: unknown): MoveOutcome {
 
 async function perform(value: Record<string, unknown>, handlers: MessageHandlers, context: BridgeContext): Promise<JsonObject> {
   switch (value.op) {
-    case "message-hello": return handlers.hello!(value as JsonObject, context)
+    case "message-hello": return handlers.hello!(parseHello(value), context)
     case "message-outgoing": exact(value, ["op"]); return handlers.outgoing()
     case "message-store": exact(value, ["op", "item", "from"]); return handlers.store(parseItem(value.item), parseFrom(value.from))
     case "message-moved": exact(value, ["op", "outcomes"]); return handlers.moved(list(value.outcomes).map(parseOutcome))
     case "message-confirm": {
       exact(value, ["op", "sourceHostId", "keys"])
-      if (typeof value.sourceHostId !== "string" || !HOST_ID.test(value.sourceHostId)) invalid()
-      return handlers.confirm(value.sourceHostId as string, list(value.keys).map(parseKey))
+      return handlers.confirm(hostId(value.sourceHostId), list(value.keys).map(parseKey))
     }
     case "message-offers": exact(value, ["op"]); return handlers.offers!()
     default: return bridgeError("UNSUPPORTED_CAPABILITY")

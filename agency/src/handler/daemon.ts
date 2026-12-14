@@ -271,7 +271,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const servedCore = core
     const outboxes = createOutboxStore(root), offers = createOfferStore()
     const servedBox = box = createBox({ core, outbox: outboxes, roots: options.delegationRoots ?? DEFAULT_ROOTS, environment: () => destinationEnvironment(process.env), defaultBackend: async () => (await readBackendConfig(root)).defaultBackendId, changed: () => servedCore.touch(), stopping: launchContext.shutdownPending, log: event => events.append(event) })
-    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, core, outboxes, names, hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
+    const servedMessaging = messaging = createMessaging({ root, hostId: options.paths.hostKey, generation: options.generation, core, outboxes, names, identify: context => context.source === "peer" && relay.identify(context.peer), hostLabel: () => naming ? naming.hostLabel() : Promise.resolve(hostname().split(".")[0]!),
       resolve: (target, scope) => naming ? naming.resolve(target, scope) : Promise.reject(new RequestError("UNAVAILABLE", UNAVAILABLE_MESSAGING)), environment: () => destinationEnvironment(process.env), stopping: launchContext.shutdownPending, log: event => events.append(event) })
     bridge.register(["live-read", "live-wait"], async ({ channel, payload }) => {
       if (!ready()) bridgeError("HANDLER_UNAVAILABLE")
@@ -309,7 +309,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     router = createHostRouter({ hostId: options.paths.hostKey, inventory, local: (channel, payload, signal) => coreBridge.dispatch(channel, payload, signal ?? new AbortController().signal), connect: enrollment => connectBridge(enrollment, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"] }),
       upward: (payload, _signal, sourceHostId) => acceptUpward(payload, sourceHostId, coordinator),
       names: (payload, _signal, sourceHostId) => naming ? naming.answerUpward(payload, sourceHostId) : bridgeError("HANDLER_UNAVAILABLE") })
-    const relay = registerHostRouter({ bridge, router, onOwners: count => {
+    const relay = registerHostRouter({ bridge, router, strict: () => messaging?.hubKnown() ?? false, onOwners: count => {
       if (count === 0) offers.clear("withdrawn: lost connection to the laptop")
       else void role.markRelayOwner().catch(error => events.append({ type: "relay_marker_failed", message: String(error).slice(0, 512) }))
     } })
