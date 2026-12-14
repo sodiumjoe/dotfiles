@@ -1,0 +1,12 @@
+[
+  {
+    "title": "Clipboard History",
+    "deeplink": "raycast://extensions/raycast/clipboard-history/clipboard-history",
+    "keywords": ["clipboard", "paste"]
+  },
+  {
+    "title": "Switch Windows",
+    "deeplink": "raycast://extensions/raycast/navigation/switch-windows",
+    "keywords": ["windows"]
+  }
+]
