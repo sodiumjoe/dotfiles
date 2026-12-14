@@ -25,7 +25,7 @@
     "vitest": "5.1.0"
   },
   "scripts": {
-    "build": "ray build -e dist",
+    "build": "ray build -e dist -o dist",
     "dev": "ray develop",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
