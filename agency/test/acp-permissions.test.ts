@@ -1,5 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { randomUUID } from "node:crypto"
+import { createPermissionBroker } from "../src/acp/permissions.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import { liveHandlerFixture } from "./live-support.js"
 
@@ -71,4 +73,13 @@ test("only editors that declare child permissions count as prompt editors", asyn
   await b.request("session/load", { sessionId, cwd: f.workspace, mcpServers: [] })
   assert.deepEqual(await counts(), [2, 1])
   await f.verifyZeroSurvivors()
+})
+test("messageAttached counts only prompt clients that declared message permissions", () => {
+  const broker = createPermissionBroker({ respond: () => undefined })
+  const target = { agentId: randomUUID(), handlerGeneration: randomUUID(), providerGeneration: randomUUID() }, other = { ...target, providerGeneration: randomUUID() }
+  const client = (flags: { prompts?: boolean; messages?: boolean }) => ({ connectionId: randomUUID(), send: () => undefined, ...flags })
+  for (const flags of [{}, { prompts: true }, { messages: true }, { prompts: true, messages: true }]) broker.attach(target, client(flags))
+  broker.attach(other, client({ prompts: true, messages: true }))
+  assert.deepEqual([broker.attached(target), broker.promptAttached(target), broker.messageAttached(target)], [4, 2, 1])
+  assert.equal(broker.messageAttached(other), 1)
 })

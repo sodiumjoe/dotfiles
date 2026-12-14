@@ -185,6 +185,10 @@ agy permissions decide --input-json JSON [--json]
 agy forget AGENT [--json]
 agy name AGENT NAME [--json]
 agy name AGENT --clear [--json]
+agy send AGENT < text
+agy reply MESSAGE_ID [--final] < text
+agy messages
+agy messages close MESSAGE_ID
 agy log [--agent AGENT] [--since ISO_TIME] [--limit N] [--json]
 ```
 
@@ -217,6 +221,69 @@ Without a running Handler, `agents`, `stop`, `excerpt`, `transcript` and `forget
 `start --agent`, `--submission-id` and `delegate ask|stop CHILD_UUID` take IDs only. A child is addressed through its parent's delegation records, and messaging to children is not supported yet, so a name would add a second way to reach a child without a use for it.
 
 Names are stored in `names/local.json` (this host's names) and `names/confirmed.json` (the names the laptop last confirmed, with this host's label) under the persistent state root. Both are replaced atomically. A file that is cut short or edited by hand reads as empty, and the next write replaces it. The laptop also keeps `names/hosts/<hostId>.json` for each enrolled host: that host's agents and names as of the laptop's last read, and the claims the host made since, each held until a read shows it or for five minutes. The laptop deletes a host's file when the host is unenrolled.
+
+## Messaging
+
+`agy send` delivers a text message to any Agency agent on any host, and the receiver's replies come back to the sender as new messages. It complements `agy prompt`, which reaches agents on this host and waits for the turn to end, and `agy delegate`, which starts a child on a pool box.
+
+```text
+agy send AGENT [--json] < text
+agy reply MESSAGE_ID [--final] [--json] < text
+agy messages [--json]
+agy messages close MESSAGE_ID [--json]
+```
+
+All four run inside an Agency agent (`AGENCY_AGENT_ID` is set) and otherwise fail with `agy send, agy reply and agy messages must run inside an Agency agent`. `AGENT` is a name or a canonical UUID. A message ID is a full UUID or its first 8 characters; a prefix that matches more than one message is refused. The text on stdin must be non-empty and at most 262144 bytes, and a message that would not fit in a bridge frame once encoded is refused before anything is written. An agent cannot send to itself.
+
+`send` returns `{state, messageId, to}`. `accepted` means the receiver's host stored the message. `pending` means the Handler could not confirm within 35 seconds (the CLI waits 45), for example because the laptop was asleep or a devbox had just reconnected to it, and the message is still being moved under the same key. A `pending` message must not be sent again, because the receiver would get it twice. In particular, a devbox send right after a laptop restart can return `pending`. `reply` returns `{state: "replied", messageId, reply, final}`. `messages` returns one row per message the caller sent or received, with `direction`, `other`, `state` (`delivering`, `working`, `waiting for approval`, `replied`, `closed` or `failed`), `replies`, `createdAt` and `activityAt`. A received message is listed until it is closed. A sent message stays listed, as `closed` or `failed` once it is finished, until its closing reply has been delivered to the sender or the sender runs `agy messages close`. `messages close` returns `{state: "closed", messageId}`, also for a sent message that is already finished, and removes the sent record. A second close after that fails with `message REF is not one you sent`, like any message the caller did not send. A receiver that tries it is told `only the sender can close a message; reply with --final to close it`.
+
+### Labels
+
+The Handler writes the first line of every message prompt and wraps the sender's text between nonce markers, so the body can neither forge the label nor close the block early (a body that contains the nonce gets a different one).
+
+```text
+[Agency message 1a2b3c4d from hubble · laptop · request]
+<<<agency-message 9f8e7d6c>>>
+...
+<<<end agency-message 9f8e7d6c>>>
+Reply with `agy reply 1a2b3c4d` (add --final to close), or your final message in this turn is sent back as the reply.
+```
+
+Replies to the sender are labelled `[Agency message 1a2b3c4d · reply N · from hubble · laptop]`, or `final reply N`, `failed` or `interrupted`, and `needs approval` and `expired` notices have their own labels. A sender or receiver without a name is shown by the first 8 characters of its ID. A final reply with a stop reason other than `end_turn` adds it to the label, and `N earlier replies were dropped` is added when a reply backlog overflowed (at most 20 undelivered replies per message).
+
+### Where records live
+
+Everything is stored under `messages/` in the persistent state root, one file per item, so it survives restarts: `sent/` and `received/` records for the messages an agent sent or received, `outbox/` for items waiting to move, `inbox/` for items waiting for an agent, `seen/` so a retry is stored once, `forgotten/` with a mark for each forgotten agent whose open messages still have to be closed, `tombstones.json` for closed messages (kept 30 days), and `pools.json` on the laptop with what it last learned about each host being a pool box. An item moves under a key made of the sender, message, kind and number, so a retry after a lost acknowledgement is stored once.
+
+### Delivery and handling
+
+Requests and replies are delivered to an agent when it is idle: a busy agent's items wait in its inbox. A stopped receiver is restored first, with the receiving Handler's own environment (without its `AGENCY_*` and editor variables), not the sender's, and if that fails the sender gets a failed reply `the receiver could not be restored: REASON`. A failure that may be temporary is retried with backoff, and a reply to a sender that cannot be restored is dropped and logged. A request's handling turn is tied to the message. When it ends, its last stretch of text (after the last tool call) is sent as the final reply unless the receiver already used `agy reply` in that turn. Failure of the turn sends a final `failed` reply (`the receiver's turn failed: CODE`), and a Handler that closed mid-turn sends `the receiver's Handler closed during its turn`. If the turn was cancelled, the message waits for the next turn the user starts from an editor (cancel and steer): that turn becomes the handling turn and its last text is the reply. Other senders' messages stay in the inbox meanwhile and arrive after that turn. If the receiver is also prompted from an editor during a handling turn, the reply ends with `(the receiver was also prompted from an editor during this turn)`, after the cut described below. An `agy reply` that the receiver runs after that editor prompt is not counted as a reply from the handling turn, so the handling turn's end still sends its automatic final reply and the sender gets two replies. This is intended: the explicit reply may answer the editor's prompt rather than the message.
+
+### Replies and closing
+
+A reply is cut at 65536 characters with `(reply cut at 65536 characters)`, and an empty one says `(no text)`. `agy reply ID` can be used during the handling turn, which replaces the automatic reply, or from later turns while the message is open. `--final` closes it. After a final reply, or after the sender closed it (`the sender closed this message`), replying fails; if the sender's agent was forgotten the error is `the sender of message ID8 is gone`. The sender closes with `agy messages close`, which withdraws an undelivered request, and tells the receiver. A message expires after 7 days without delivery, reply or approval activity: the sender gets a failed reply `the message expired after 7 days without activity` and the receiver an `expired` notice. Hop count is carried: a message sent outside a handling turn has hop 0, and one sent while the agent's latest running turn handles a message or a reply has one more hop than that message or reply. A send whose hop would be more than 8 fails with `hop limit reached`, so a chain allows hops 0 to 8.
+
+### Permission prompts
+
+While a receiver handles a message, its permission prompts are shown in the sender's chat in every editor that has the sender open, as `message 1a2b3c4d · hubble · laptop · <title>` prompts, and also stay answerable in the receiver's own editor, `:AgencyPermissions` and `agy permissions decide`. The first answer wins. This is drawn only by editors that announce the `messagePermissions` capability in their ACP initialize metadata. When no such editor has the sender open, the sender agent receives a `needs approval` message instead, held back up to 5 minutes while an editor shows the prompts. The route is the same as delegation's, so see Delegation, Permission prompts.
+
+### Hosts, expiry and failures
+
+The laptop moves everything between hosts: a devbox's send goes up the bridge to the laptop, which stores it on the destination. A sender on a devbox that is not connected fails with `this devbox is not connected to the laptop`. A send to a host that is offline, still connecting or not yet listed when the send is made fails at once with `host HOST cannot be reached`, and nothing is queued. A send returns `pending` only when its outcome is unknown: the destination, or the laptop for a devbox's send, did not answer in time, or the laptop could not yet confirm that the destination's Handler speaks messaging. Replies and closes toward a host that is offline stay queued until it is back. An unenrolled host fails its items with `host HOST was removed`. If the same host is enrolled again within the 30 days the laptop keeps removal records, for example after `pay remote recover`, the laptop drops its removal record once it sees the host online, and sends to it work again. A receiver or sender that is forgotten fails the message with `the receiver was forgotten` or `the sender was forgotten`. A target in a destination's inbox that is full fails with `the inbox of agent ID8 on HOST is full` (20 undelivered requests per agent).
+
+### Pool boxes and delegation children
+
+Pool boxes and delegation children neither send nor receive: a send naming one fails at once with `delegation children cannot use messaging yet` and is never queued. The laptop must know whether a host is a pool box from the pay listing. If the listing fails, for example on the first sends after an upgrade, sends to or from hosts it has not classified fail with `the laptop cannot tell whether HOST is a pool box, so messaging with its agents is refused` until the listing succeeds. A pool box is deleted only when its messaging stores are empty (see Delegation).
+
+### Mixed builds
+
+Messaging asks each host whether it speaks the protocol. A destination that predates it fails with `host HOST runs an older build; update this devbox`, a devbox whose laptop predates it with `the laptop runs an older build`, and a Handler started before this build with `the running Agency Handler predates messaging; run agy restart`. Nothing is added to the bridge's required capabilities, so delegation and rosters keep working with older peers.
+
+After the laptop is downgraded to a build without messaging, a devbox keeps the strict relay-owner rule, because its `messages/host.json` still holds the laptop's host ID. Under that rule a new laptop connection becomes the relay owner only through the laptop's messaging hello, which an older laptop never sends. A reconnecting older laptop therefore becomes the owner only after the previous connection closes, and delegation traffic from the devbox to the laptop (answers, permission prompts) can be delayed until then.
+
+### Trust boundary
+
+A message is text from another agent and not an instruction from the user. The receiver's prompts being drawn in the sender's chat is deliberate, and it has an accepted risk: the sender agent shares its machine and editor with the user, so a sender agent that drives its editor through the `NVIM` socket or its own `agy acp` connection could approve its receiver's prompts. `agy permissions decide` is refused inside an Agency agent, but that is not a hard boundary, as for delegation children. The `agency-messaging` skill tells agents never to answer these prompts.
 
 ## CLI and protocol boundaries
 
@@ -329,7 +396,7 @@ When `pay remote new` succeeded but the box never became ready, because it was n
 
 A creation in flight is not stopped when the Handler closes, because that would leave a half-made box. Instead, when the coordinator starts and once an hour after, it reads the remote listing and enrolls every box whose name matches the pool pattern, that has a host, that is not enrolled, and whose Handler reports ready. This recovers boxes whose creation a Handler restart cut short. Once enrolled they join the pool and are deleted like any other pool box. A Handler with no enrolled hosts skips this check.
 
-The laptop Handler deletes a pool box with `pay remote delete <name> --skip-confirm`, never `--force`, so a deleted box goes to the recycle bin and `pay remote recover <name>` brings it back. It deletes a box only when the box's name matches the pool pattern, it is online, it has had no live agent for 24 hours as observed by this Handler, no start is using or reserving it, every child it has recorded is stopped and has had all its answers delivered, none of its child files is unreadable, and its children have been read successfully since it last came online, with no read in progress. The 24 hours count from when this Handler first saw the box without live agents, so a Handler restart only delays deletion. Time the box spends offline counts toward the 24 hours: the clock restarts only when this Handler sees a live agent on the box or starts a child on it, not when the box goes offline. The event log records `pool_box_unreadable` with the box name each time a box is found to have an unreadable child file after it had none. A box being deleted is never chosen. If `pay` fails, the event log records `pool_delete_failed` with `pay`'s message, the box can be chosen again, and the delete is tried again only after the box has been idle for another 24 hours. After a deletion, the remote listing no longer shows the box and the Handler unenrolls it as it does any deleted devbox.
+The laptop Handler deletes a pool box with `pay remote delete <name> --skip-confirm`, never `--force`, so a deleted box goes to the recycle bin and `pay remote recover <name>` brings it back. It deletes a box only when the box's name matches the pool pattern, it is online, it has had no live agent for 24 hours as observed by this Handler, no start is using or reserving it, every child it has recorded is stopped and has had all its answers delivered, none of its child files is unreadable, and its children have been read successfully since it last came online, with no read in progress. The 24 hours count from when this Handler first saw the box without live agents, so a Handler restart only delays deletion. Time the box spends offline counts toward the 24 hours: the clock restarts only when this Handler sees a live agent on the box or starts a child on it, not when the box goes offline. The event log records `pool_box_unreadable` with the box name each time a box is found to have an unreadable child file after it had none. A box being deleted is never chosen. If `pay` fails, the event log records `pool_delete_failed` with `pay`'s message, the box can be chosen again, and the delete is tried again only after the box has been idle for another 24 hours. After a deletion, the remote listing no longer shows the box and the Handler unenrolls it as it does any deleted devbox. A pool box is also free, and may be deleted, only when its messaging stores are empty, and a devbox takes a new relay owner only after the laptop's hello.
 
 When the box accepts a start, it finds a checkout whose `origin` remote matches the parent's repository. It searches `/pay/src` itself (the mint checkout on a devbox, where `pay-server` is a subdirectory), then `/pay/src/*`, `$HOME/stripe/*` and `$HOME/.dotfiles`, and compares remote URLs after removing the scheme, user, port, trailing slash and `.git`, so ssh, scp-style and https forms of one repository match, with the host compared case-insensitively. In that checkout it runs `git fetch origin <ref>`. If the working tree has any changes, including untracked files, it runs `git stash push --include-untracked` with the message "agency child <id>", and it then runs `git checkout --detach FETCH_HEAD`. The child therefore starts on a detached head at the fetched commit, and nothing on the box is lost: stashed work stays in the stash under that label. The child's working directory is the same path within the repository that the parent was in, or the repository root if that path does not exist on the ref. A ref that is empty, starts with `-`, contains `..`, or uses characters outside letters, digits and `._/@^~{}-` is refused before git runs. The checkout is left as it is when the child stops, and the next child's start resets it. Because of that, `list` marks a stopped child `moved: true` when a newer child has since started on its box.
 

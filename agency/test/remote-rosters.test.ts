@@ -196,6 +196,43 @@ test("an online host carries its friendly name and keeps it when a later listing
   assert.deepEqual(rosters.hosts().map(host => [host.state, host.name]), [["online", "alpha-box"]])
 })
 
+test("settled waits for the first inventory read, every host's first answer and the first listing attempt, or the timeout", async t => {
+  const listed = Promise.withResolvers<void>(), answered = Promise.withResolvers<void>()
+  const { state, source } = fakeListing()
+  const rosters = createRemoteRosters({ ...timing, listing: source, list: async () => { await listed.promise; return [hostA, hostB] },
+    wait: async hostId => { if (hostId === hostB.hostId) await answered.promise; await pause(5); return "r1" }, read: async () => ({ handlerGeneration: "g1", agents: [] }) })
+  t.after(() => rosters.close())
+  let done = false
+  void rosters.settled(5000).then(() => { done = true })
+  await pause(40)
+  assert.equal(done, false)
+  listed.resolve()
+  await until(async () => rosters.hosts()[0]?.state === "online" ? true : undefined)
+  await pause(40)
+  assert.deepEqual([done, rosters.hosts().map(host => host.state)], [false, ["online", "connecting"]])
+  answered.resolve()
+  await until(async () => rosters.hosts()[1]?.state === "online" ? true : undefined)
+  await pause(40)
+  assert.equal(done, false)
+  assert.ok(state.requests.length > 0)
+  state.current = { at: Date.now(), complete: true, names: new Map([[hostA.hostname, "alpha-agency-0001"]]) }
+  await until(async () => done ? true : undefined)
+  assert.equal(rosters.hosts()[0]!.name, "alpha-agency-0001")
+  const started = Date.now()
+  await rosters.settled(5000)
+  assert.ok(Date.now() - started < 20)
+  const plain = createRemoteRosters({ ...timing, list: async () => [hostA], wait: async () => { await pause(5); return "r1" }, read: async () => ({ handlerGeneration: "g1", agents: [] }) })
+  t.after(() => plain.close())
+  await plain.settled(5000)
+  assert.equal(plain.hosts()[0]!.state, "online")
+  const stuck = createRemoteRosters({ ...timing, list: async () => [hostA], wait: () => new Promise<string>(() => {}), read: async () => ({ handlerGeneration: "g1", agents: [] }) })
+  t.after(() => stuck.close())
+  const before = Date.now()
+  await stuck.settled(60)
+  assert.ok(Date.now() - before >= 55)
+  assert.equal(stuck.hosts()[0]!.state, "connecting")
+})
+
 test("the listing is requested hourly while hosts are enrolled, sooner after an outage, and never without hosts", async t => {
   const empty = fakeListing()
   const idle = createRemoteRosters({ ...timing, listing: empty.source, list: async () => [], wait: async () => "r1", read: async () => ({ handlerGeneration: "g1", agents: [] }) })

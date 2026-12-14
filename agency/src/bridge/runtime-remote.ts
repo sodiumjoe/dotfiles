@@ -25,7 +25,7 @@ export async function runRuntimeBridgeCli(argv: readonly string[], deps: Runtime
     const peer = publicPeer
     local.onRequest((channel, payload, _requestId, signal) => {
       if (["read-open", "read-page", "read-close"].includes(channel)) return reverse.request(channel, payload, signal)
-      if (channel === "delegate" || channel === "names") return peer.request(channel, payload, { signal })
+      if (channel === "delegate" || channel === "names" || channel === "message") return peer.request(channel, payload, { signal })
       if (channel !== "host-route" && channel !== "host-route-read") bridgeError("UNSUPPORTED_CAPABILITY")
       const route = parseHostRoute(payload)
       if (channel === "host-route-read" && !isRoutedRead(route.channel)) bridgeError("UNSUPPORTED_CAPABILITY")

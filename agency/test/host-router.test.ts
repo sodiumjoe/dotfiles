@@ -201,3 +201,104 @@ test("the laptop answers a names request from a devbox with that devbox's host I
   await assert.rejects(refused.reverse("names", { op: "resolve", target: "x" }, "r", signal), /UNSUPPORTED_CAPABILITY/)
   refused.hosts.close()
 })
+
+test("the laptop answers a message request from a devbox with that devbox's host ID, and an older router refuses it", async () => {
+  const signal = new AbortController().signal
+  const capture = async (messages?: (payload: unknown, signal: AbortSignal, sourceHostId: string) => Promise<unknown>) => {
+    let reverse!: (channel: string, payload: unknown, requestId: string, signal: AbortSignal) => Promise<unknown>
+    const { transport } = fakeTransport(async () => "ok")
+    ;(transport.peer as unknown as { onRequest: (handler: typeof reverse) => void }).onRequest = handler => { reverse = handler }
+    const hosts = createHostRouter({ hostId: local, inventory: { list: async () => [{ hostId: remote, hostname: "devbox" }] }, local: async () => null, connect: async () => transport, ...(messages ? { messages } : {}) })
+    await hosts.request({ hostId: remote, channel: "live-read", payload: {} })
+    return { reverse, hosts }
+  }
+  const handled = await capture(async (payload, _signal, sourceHostId) => ({ handled: payload, sourceHostId }))
+  assert.deepEqual(await handled.reverse("message", { op: "send", item: {} }, "r", signal), { handled: { op: "send", item: {} }, sourceHostId: remote })
+  await assert.rejects(handled.reverse("names", { op: "resolve", target: "x" }, "r", signal), /UNSUPPORTED_CAPABILITY/)
+  handled.hosts.close()
+  const refused = await capture()
+  await assert.rejects(refused.reverse("message", { op: "send", item: {} }, "r", signal), /UNSUPPORTED_CAPABILITY/)
+  refused.hosts.close()
+})
+
+function relayPeers(strict?: () => boolean) {
+  let handle!: (input: { context: unknown; channel: string; payload: unknown; signal: AbortSignal }) => Promise<unknown>
+  const bridge = { register: (_channels: readonly string[], endpoint: typeof handle) => { handle = endpoint; return () => {} } } as unknown as HandlerBridge
+  const hosts = router(async () => { throw new Error("unused") }, async () => [])
+  const counts: number[] = []
+  const relay = registerHostRouter({ bridge, router: hosts, onOwners: count => { counts.push(count) }, ...(strict ? { strict } : {}) })
+  const signal = new AbortController().signal
+  const peer = (name: string) => {
+    let close!: () => void
+    const closed = new Promise<void>(resolve => { close = resolve })
+    return { value: { ready: Promise.resolve({ capabilities: [] }), request: async (channel: string) => channel === "host-route-read" ? name : name + ":" + channel, closed } as never, close }
+  }
+  const register = (value: unknown) => handle({ context: { source: "peer", peer: value }, channel: "relay-register", payload: {}, signal })
+  const route = { hostId: unknown, channel: "live-read", payload: {} }
+  const at = async () => [await hosts.request(route), await relay.upward({ op: "list" })]
+  return { hosts, relay, peer, register, at, counts }
+}
+
+test("after a laptop hello, a later bridge takes over only once it identifies, and the newest remaining one takes over when the owner closes", async () => {
+  const { hosts, relay, peer, register, at, counts } = relayPeers(() => true)
+  const first = peer("first"), second = peer("second")
+  assert.equal(relay.identified(), false)
+  await register(first.value)
+  assert.equal(relay.identify(first.value), true)
+  assert.equal(relay.identified(), true)
+  await register(second.value)
+  assert.equal(relay.owners(), 2)
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  assert.equal(await relay.upward({ op: "resolve" }, undefined, "names"), "first:names")
+  assert.equal(relay.identify(second.value), true)
+  assert.deepEqual(await at(), ["second", "second:delegate"])
+  assert.equal(relay.identify({} as never), false)
+  assert.deepEqual(await at(), ["second", "second:delegate"])
+  second.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  assert.equal(relay.identified(), false)
+  const third = peer("third")
+  await register(third.value)
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  first.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await at(), ["third", "third:delegate"])
+  third.close()
+  await new Promise(resolve => setImmediate(resolve))
+  await assert.rejects(hosts.request({ hostId: unknown, channel: "live-read", payload: {} }), /HOST_UNAVAILABLE/)
+  assert.deepEqual(counts, [1, 2, 1, 2, 1, 0])
+  hosts.close()
+})
+
+test("with strict false a reconnecting bridge takes over at once", async () => {
+  const { hosts, relay, peer, register, at } = relayPeers(() => false)
+  const first = peer("first"), second = peer("second")
+  await register(first.value)
+  assert.equal(relay.identify(first.value), true)
+  await register(second.value)
+  assert.deepEqual(await at(), ["second", "second:delegate"])
+  assert.equal(relay.identified(), false)
+  second.close()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  hosts.close()
+})
+
+test("identify moves the relay owner only while strict is true", async () => {
+  let strict = false
+  const { hosts, relay, peer, register, at } = relayPeers(() => strict)
+  const first = peer("first"), second = peer("second")
+  await register(first.value)
+  await register(second.value)
+  assert.equal(relay.identify(first.value), false)
+  assert.deepEqual(await at(), ["second", "second:delegate"])
+  assert.equal(relay.identified(), false)
+  assert.equal(relay.identify(second.value), true)
+  assert.equal(relay.identified(), true)
+  strict = true
+  assert.equal(relay.identify(first.value), true)
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  assert.equal(relay.identified(), true)
+  hosts.close()
+})

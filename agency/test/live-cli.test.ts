@@ -11,6 +11,9 @@ import { exchangeLive } from "../src/live/protocol.js"
 import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER } from "../src/live/errors.js"
 import { ONLY_SELF } from "../src/names/naming.js"
 import { createNameStore, NAME_RULE } from "../src/names/store.js"
+import { BAD_CALLER, OUTSIDE_AGENT, PRE_MESSAGES_HANDLER } from "../src/messaging/model.js"
+import { createRecords } from "../src/messaging/records.js"
+import { until } from "./control-support.js"
 
 type Fixture = Awaited<ReturnType<typeof liveHandlerFixture>>
 function cli(f: Fixture, start: ControlDependencies["start"] = async () => (await inspectHandlerGeneration(f.paths.runtimeRoot, f.adapter))!) {
@@ -149,6 +152,17 @@ test("with no Handler running, the CLI resolves names from the names file and fo
   await f.verifyZeroSurvivors()
 })
 
+test("agy forget with no Handler running marks the agent's messages to be closed", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f, async () => { throw new Error("automatic startup forbidden") }), { agentId } = await f.start()
+  await f.prompt(agentId, "hello")
+  await f.stopHandler()
+  const forgotten = await run(["forget", agentId])
+  assert.deepEqual([forgotten.code, forgotten.reply.result], [0, { state: "forgotten", agentId }])
+  assert.deepEqual(await createRecords(f.paths.persistentRoot).forgotten(), [agentId])
+  await f.verifyZeroSurvivors()
+})
+
 test("a Handler that predates names is reported with the restart step", async t => {
   withoutAgentId(t)
   const f = await liveHandlerFixture(t)
@@ -158,4 +172,66 @@ test("a Handler that predates names is reported with the restart step", async t 
     callLive: async () => ({ ok: false, error: { code: "INVALID", message: "unknown operation resolve" } }) as never, stdout: value => { output += value }, stderr: () => {} })
   assert.equal(code, 69)
   assert.deepEqual(JSON.parse(output).error, { code: "UNAVAILABLE", message: PRE_NAMES_HANDLER })
+})
+
+test("agy send, reply and messages work inside an Agency agent on one Handler", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f), a = (await f.start()).agentId, b = (await f.start()).agentId
+  const users = async (agentId: string): Promise<string[]> => ((await f.excerpt(agentId, 8)) as { turns: Array<{ role: string; text: string }> }).turns.filter(turn => turn.role === "user").map(turn => turn.text)
+  process.env.AGENCY_AGENT_ID = a
+  const sent = await run(["send", b], "held")
+  assert.equal(sent.code, 0)
+  assert.equal(sent.reply.result.state, "accepted")
+  const { messageId, to } = sent.reply.result as { messageId: string; to: { agentId: string; host: string } }
+  assert.equal(to.agentId, b)
+  const id8 = messageId.slice(0, 8)
+  await until(async () => (await users(b)).some(text => text.startsWith("[Agency message " + id8 + " from " + a.slice(0, 8) + " · " + to.host + " · request]")) ? true : undefined, 15000)
+  const listed = await run(["messages"])
+  assert.equal(listed.code, 0)
+  assert.deepEqual(listed.reply.result.messages.map((row: { messageId: string; direction: string }) => [row.messageId, row.direction]), [[messageId, "sent"]])
+  process.env.AGENCY_AGENT_ID = b
+  const replied = await run(["reply", id8, "--final"], "done")
+  assert.equal(replied.code, 0)
+  assert.deepEqual([replied.reply.result.state, replied.reply.result.reply, replied.reply.result.final], ["replied", 1, true])
+  await until(async () => (await users(a)).some(text => text.startsWith("[Agency message " + id8 + " · final reply 1 · from " + b.slice(0, 8) + " · " + to.host + "]")) ? true : undefined, 15000)
+  await f.releasePrompts()
+  await until(async () => (await f.agents()).every(row => row.live?.activity === "idle") ? true : undefined, 15000)
+  delete process.env.AGENCY_AGENT_ID
+  const outside = await run(["send", b], "hi")
+  assert.deepEqual([outside.code, outside.reply.error.code, outside.reply.error.message], [64, "INVALID", OUTSIDE_AGENT])
+  process.env.AGENCY_AGENT_ID = "not-an-agent"
+  const badCaller = await run(["messages"])
+  assert.deepEqual([badCaller.code, badCaller.reply.error.code, badCaller.reply.error.message], [64, "INVALID", BAD_CALLER])
+  await f.verifyZeroSurvivors()
+})
+
+test("agy forget on a running Handler closes the forgotten sender's open messages", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f), a = (await f.start()).agentId, b = (await f.start()).agentId
+  process.env.AGENCY_AGENT_ID = a
+  const { messageId } = (await run(["send", b], "held")).reply.result as { messageId: string }
+  const records = createRecords(f.paths.persistentRoot)
+  await until(async () => (await records.received.get(messageId))?.state === "working" ? true : undefined, 15000)
+  process.env.AGENCY_AGENT_ID = b
+  assert.equal((await run(["reply", messageId.slice(0, 8)], "progress")).code, 0)
+  await f.releasePrompts()
+  await until(async () => (await records.received.get(messageId))?.state === "open" && (await f.agents()).every(row => row.live?.activity === "idle") ? true : undefined, 15000)
+  delete process.env.AGENCY_AGENT_ID
+  assert.equal((await run(["stop", a])).code, 0)
+  assert.deepEqual((await run(["forget", a])).reply.result, { state: "forgotten", agentId: a })
+  assert.equal(await records.sent.get(messageId), null)
+  await until(async () => (await records.received.get(messageId))?.closedReason === "gone" ? true : undefined, 15000)
+  assert.deepEqual(await records.forgotten(), [])
+  await f.verifyZeroSurvivors()
+})
+
+test("a Handler that predates messaging is reported with the restart step", async t => {
+  withoutAgentId(t, randomUUID())
+  const f = await liveHandlerFixture(t)
+  let output = ""
+  const code = await runControl(["send", randomUUID(), "--json"], { ...productionControlDependencies(), environment: async () => ({ paths: f.paths, adapter: f.adapter }), cwd: () => f.workspace, stdin: Readable.from([Buffer.from("hi")]),
+    inspect: async () => ({ disposition: "live", record: { phase: "ready", generation: "g" } }) as never,
+    callLive: async () => ({ ok: false, error: { code: "INVALID", message: "unknown operation send" } }) as never, stdout: value => { output += value }, stderr: () => {} })
+  assert.equal(code, 69)
+  assert.deepEqual(JSON.parse(output).error, { code: "UNAVAILABLE", message: PRE_MESSAGES_HANDLER })
 })

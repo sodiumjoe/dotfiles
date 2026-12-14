@@ -24,15 +24,16 @@ export type DelegateRequest =
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
   | { op: "decide"; parent: ParentLink; ref: PermissionRef; optionId: string }
-export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void }
+export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void; poolStatus(hostId: string): boolean | null; offersChanged(parents: ParentLink[], force: boolean): void }
+export type CoordinatorMessages = { senders(): ParentLink[]; items(sender: ParentLink): Array<{ key: string; hostId: string; messageId: string; offer: ParentOffer }>; capable(hostId: string): boolean; empty(hostId: string): boolean | null }
 type Pending = { parent: ParentLink; box: string | null; hostId: string | null; state: "choosing" | "creating" | "starting"; cancelled: boolean }
 type Failure = { childId: string; parent: ParentLink; box: string | null; submissionId: string; text: string; state: string; at: number; misses: number }
 type Inherit = { backendId: ProviderId; mode: string }
 type ModeRecord = { modeSource: string; modeNote: string | null }
 type ModeNeed = "required" | "preferred" | "none"
 type BoxOffers = { generation: string | null; children: Map<string, ChildOffer[]> }
-type Pushed = { parent: ParentLink; keys: Set<string>; refs: Map<string, string>; ok: boolean }
-type Item = { key: string; boxId: string; offer: ParentOffer }
+type Pushed = { parent: ParentLink; keys: Set<string>; refs: Map<string, string>; messages: Map<string, { hostId: string; messageId: string }>; ok: boolean }
+type Item = { key: string; boxId: string; offer: ParentOffer; messageId?: string }
 
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
 
@@ -92,13 +93,13 @@ export function parentActivity(parent: { hostId: string; agentId: string }, loca
   return rows?.find(value => value.agentId === parent.agentId)?.live?.activity ?? null
 }
 
-export function createCoordinator(input: { hostId: string; generation: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentRow?(parent: ParentLink): RosterRow | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
+export function createCoordinator(input: { hostId: string; generation: string; hosts(): RemoteHost[]; request(hostId: string, payload: JsonObject): Promise<JsonObject>; now?: () => number; idleMs?: number; pool?: Pool; deleteAfterMs?: number; readyMs?: number; enrolled?(): Promise<string[]>; activity?(parent: ParentLink): string | null; parentRow?(parent: ParentLink): RosterRow | null; parentSettings?(parent: ParentLink): Promise<{ backendId: ProviderId; mode: string | null } | null>; childName?(boxId: string, childId: string, parentHostId: string): string | null; messages?: CoordinatorMessages; log?(event: { type: string } & Record<string, unknown>): void }): Coordinator {
   const now = input.now ?? Date.now, idleMs = input.idleMs ?? IDLE_MS, deleteAfterMs = input.deleteAfterMs ?? DELETE_AFTER_MS, readyMs = input.readyMs ?? READY_MS
   const reserved = new Set<string>(), failures: Failure[] = [], cache = new Map<string, ChildView[]>(), chains = new Map<string, Promise<void>>(), parents = new Map<string, ParentLink>(), listed = new Map<string, Set<string>>()
   const marked = new Map<string, Set<string>>(), queued = new Set<string>(), reads = new Map<string, { again: boolean; done: Promise<void> }>(), unreadable = new Set<string>(), stale = new Set<string>()
   const pending = new Map<string, Pending>(), named = new Map<string, string>(), creating = new Set<string>(), deleting = new Set<string>(), waiting = new Map<string, () => void>()
   const modal = new Map<string, boolean>(), modes = new Map<string, ModeRecord>()
-  const offered = new Map<string, BoxOffers>(), answered = new Set<string>(), rises = new Map<string, number>(), pushed = new Map<string, Pushed>(), legacy = new Map<string, string | null>(), marks = new Map<string, string>()
+  const offered = new Map<string, BoxOffers>(), answered = new Set<string>(), rises = new Map<string, number>(), pushed = new Map<string, Pushed>(), legacy = new Map<string, string | null>(), messageless = new Map<string, string | null>(), marks = new Map<string, string>()
   let seq = 0
   const seen = new Map<string, boolean>(), epoch = new Map<string, number>(), fresh = new Map<string, number | undefined>(), idleSince = new Map<string, number>()
   let recoveredAt = now()
@@ -112,7 +113,8 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   const label = (childId: string, box: string | null, state: string, note = ""): string => "[Agency child " + childId.slice(0, 8) + " · " + (box ?? "no box") + " · " + state + note + "]"
   const parentKey = (parent: ParentLink): string => parent.hostId + ":" + parent.agentId
   const parentsOf = (views: ChildView[]): ParentLink[] => [...new Map(views.map(view => [parentKey(view.parent), view.parent])).values()]
-  const allParents = (): ParentLink[] => parentsOf([...cache.values()].flat())
+  const allParents = (): ParentLink[] => [...new Map([...parentsOf([...cache.values()].flat()), ...input.messages?.senders() ?? []].map(parent => [parentKey(parent), parent])).values()]
+  const generationOf = (hostId: string): string | null => hostId === input.hostId ? input.generation : host(hostId)?.handlerGeneration ?? null
   const activeKeys = (): Set<string> => new Set(allParents().map(parentKey))
   const withLeft = (targets: ParentLink[]): ParentLink[] => {
     const found = new Map(targets.map(parent => [parentKey(parent), parent])), live = activeKeys()
@@ -136,20 +138,32 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     }
     return items
   }
+  const messageItems = (parent: ParentLink, taken: Set<string>): Item[] => {
+    const source = input.messages
+    if (!source || messageless.has(parent.hostId) || !source.capable(parent.hostId)) return []
+    return source.items(parent).filter(item => !taken.has(item.key)).map(item => ({ key: item.key, boxId: item.hostId, offer: item.offer, messageId: item.messageId }))
+  }
   const push = (parent: ParentLink, force: boolean): void => {
     if (legacy.has(parent.hostId) || parent.hostId !== input.hostId && host(parent.hostId)?.state !== "online") return
-    const items = collect(parent), keys = new Set(items.map(item => item.key)), key = parentKey(parent), last = pushed.get(key)
+    const children = collect(parent), items = [...children, ...messageItems(parent, new Set(children.map(item => item.key)))]
+    const keys = new Set(items.map(item => item.key)), key = parentKey(parent), last = pushed.get(key)
     if (!force && last?.ok && last.keys.size === keys.size && [...keys].every(value => last.keys.has(value))) return
-    const { offers, more } = boundSet(items.map(item => item.offer)), kept = new Set(offers)
-    const entry: Pushed = { parent, keys, refs: new Map(items.filter(item => kept.has(item.offer)).map(item => [item.key, item.boxId])), ok: true }
+    const { offers, more } = boundSet(items.map(item => item.offer)), bounded = new Set(offers), kept = items.filter(item => bounded.has(item.offer))
+    const carried = items.some(item => item.messageId !== undefined)
+    const entry: Pushed = { parent, keys, refs: new Map(kept.filter(item => item.messageId === undefined).map(item => [item.key, item.boxId])), messages: new Map(kept.flatMap(item => item.messageId === undefined ? [] : [[item.key, { hostId: item.boxId, messageId: item.messageId }] as const])), ok: true }
     pushed.set(key, entry)
     const set: OfferSet = { parentAgentId: parent.agentId, generation: input.generation, seq: ++seq, offers, more }
     input.request(parent.hostId, { op: "child-offer-set", set: set as unknown as JsonObject }).then(() => {
       if (!keys.size && pushed.get(key) === entry && !activeKeys().has(key)) pushed.delete(key)
     }, error => {
       entry.ok = false
+      if (carried && error instanceof RequestError && error.code === "INVALID") {
+        if (!messageless.has(parent.hostId)) messageless.set(parent.hostId, generationOf(parent.hostId))
+        if (pushed.get(key) === entry) push(parent, true)
+        return
+      }
       if (message(error) !== UNSUPPORTED || legacy.has(parent.hostId)) return
-      legacy.set(parent.hostId, parent.hostId === input.hostId ? input.generation : host(parent.hostId)?.handlerGeneration ?? null)
+      legacy.set(parent.hostId, generationOf(parent.hostId))
       for (const [boxId, views] of cache) if (views.some(view => same(view.parent, parent))) queueApprovals(boxId)
     })
   }
@@ -165,6 +179,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
       if (marks.get(value.hostId) !== mark) {
         marks.set(value.hostId, mark)
         if (legacy.has(value.hostId) && legacy.get(value.hostId) !== value.handlerGeneration) legacy.delete(value.hostId)
+        if (messageless.has(value.hostId) && messageless.get(value.hostId) !== value.handlerGeneration) messageless.delete(value.hostId)
         for (const parent of allParents()) if (parent.hostId === value.hostId) push(parent, true)
       }
       if (value.agents.some(row => row.live !== null)) idleSince.delete(value.hostId); else if (!idleSince.has(value.hostId)) idleSince.set(value.hostId, at)
@@ -323,7 +338,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     await Promise.all(boxes.filter(box => !cache.has(box.hostId) || stale.has(box.hostId)).map(box => read(box.hostId).catch(() => undefined)))
     const free = (hostId: string): boolean => {
       const value = host(hostId)
-      return !!value && open(value) && (need !== "required" || modal.get(hostId) === true) && !stale.has(hostId) && !unreadable.has(hostId) && cache.get(hostId)?.every(view => view.stopped) === true
+      return !!value && open(value) && input.messages?.empty(hostId) !== false && (need !== "required" || modal.get(hostId) === true) && !stale.has(hostId) && !unreadable.has(hostId) && cache.get(hostId)?.every(view => view.stopped) === true
     }
     const ordered = [...boxes.filter(own), ...boxes.filter(value => !own(value))]
     const box = (need === "preferred" ? ordered.find(value => free(value.hostId) && modal.get(value.hostId) === true) : undefined) ?? ordered.find(value => free(value.hostId))
@@ -422,10 +437,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   }
   const forget = (): void => {
     const known = new Set(input.hosts().map(value => value.hostId)), withdrawn: ChildView[] = []
-    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting, ...offered.keys(), ...answered, ...marks.keys(), ...legacy.keys()])) {
+    for (const hostId of new Set([...cache.keys(), ...listed.keys(), ...unreadable, ...stale, ...seen.keys(), ...idleSince.keys(), ...deleting, ...offered.keys(), ...answered, ...marks.keys(), ...legacy.keys(), ...messageless.keys()])) {
       if (known.has(hostId) || hostId === input.hostId) continue
       if (offered.delete(hostId)) withdrawn.push(...cache.get(hostId) ?? [])
-      marks.delete(hostId); legacy.delete(hostId); answered.delete(hostId)
+      marks.delete(hostId); legacy.delete(hostId); messageless.delete(hostId); answered.delete(hostId)
       for (const childId of [...listed.get(hostId) ?? [], ...(cache.get(hostId) ?? []).map(view => view.childId)]) { parents.delete(childId); marked.delete(childId); modes.delete(childId) }
       cache.delete(hostId); listed.delete(hostId); modal.delete(hostId); unreadable.delete(hostId); stale.delete(hostId)
       seen.delete(hostId); epoch.delete(hostId); fresh.delete(hostId); idleSince.delete(hostId)
@@ -439,7 +454,7 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     for (const value of input.hosts()) {
       const name = nameOf(value), hostId = value.hostId, since = idleSince.get(hostId)
       if (name === null || !POOL_NAME.test(name) || value.state !== "online" || value.agents.some(row => row.live !== null) || since === undefined || at - since < deleteAfterMs) continue
-      if (reserved.has(hostId) || deleting.has(hostId) || [...pending.values()].some(job => job.hostId === hostId) || unreadable.has(hostId) || reads.has(hostId)) continue
+      if (reserved.has(hostId) || deleting.has(hostId) || [...pending.values()].some(job => job.hostId === hostId) || unreadable.has(hostId) || reads.has(hostId) || input.messages?.empty(hostId) === false) continue
       if ((cache.get(hostId) ?? []).some(view => !view.stopped || view.entries.some(entry => !entry.delivered))) continue
       if (stale.has(hostId) || !cache.has(hostId) || !fresh.has(hostId) || fresh.get(hostId) !== epoch.get(hostId)) { void read(hostId).catch(() => undefined); continue }
       deleting.add(hostId)
@@ -455,9 +470,10 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     throw new RequestError("NOT_FOUND", "child " + childId + " is not one of your children")
   }
   async function decide(request: Extract<DelegateRequest, { op: "decide" }>): Promise<JsonObject> {
-    const childId = request.ref.target.agentId
-    if (![...cache.values()].some(views => views.some(view => view.childId === childId && same(view.parent, request.parent)))) throw new RequestError("NOT_FOUND", "not your child")
-    const boxId = pushed.get(parentKey(request.parent))?.refs.get(permissionKey(request.ref))
+    const childId = request.ref.target.agentId, last = pushed.get(parentKey(request.parent)), ref = permissionKey(request.ref)
+    const target = last?.messages.get(ref)?.hostId
+    if (target === undefined && ![...cache.values()].some(views => views.some(view => view.childId === childId && same(view.parent, request.parent)))) throw new RequestError("NOT_FOUND", "not your child")
+    const boxId = target ?? last?.refs.get(ref)
     if (boxId === undefined) throw new RequestError("INVALID", "answered elsewhere or withdrawn")
     const reply = await input.request(boxId, { op: "decide", ref: request.ref as unknown as JsonObject, optionId: request.optionId })
     const state = record(reply.receipt) ? reply.receipt.state : null
@@ -466,6 +482,13 @@ export function createCoordinator(input: { hostId: string; generation: string; h
   const waitingFor = (parent: ParentLink, childId: string): Pending | undefined => { const job = pending.get(childId); return job && same(job.parent, parent) ? job : undefined }
   recover()
   return {
+    offersChanged(parents, force) {
+      for (const parent of withLeft(parents)) push(parent, force)
+    },
+    poolStatus(hostId) {
+      const name = host(hostId)?.name ?? named.get(hostId) ?? null
+      return name === null ? null : POOL_NAME.test(name)
+    },
     async handle(request) {
       if (request.op === "start") return start(request)
       if (request.op === "ask") {

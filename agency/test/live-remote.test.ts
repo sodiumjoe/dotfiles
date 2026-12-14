@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
-import { stat } from "node:fs/promises"
+import { chmod, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
@@ -14,6 +14,9 @@ import { NOT_CONNECTED, OLD_LAPTOP } from "../src/names/naming.js"
 import { REQUEST_PROTOCOL } from "../src/live/protocol.js"
 import { runRuntimeEntryHelper } from "../src/entry/cli.js"
 import { inspectHandlerGeneration } from "../src/platform/singleton.js"
+import { CHILDREN_REFUSED } from "../src/messaging/model.js"
+import { createRecords } from "../src/messaging/records.js"
+import { beta, gamma, receivedRecord, requestItem } from "./messaging-support.js"
 
 async function remote(t: import("node:test").TestContext) {
   const f = await liveHandlerFixture(t), record = await f.handler(), hostId = f.paths.hostKey, spawnBridge = await fixtureBridgeSpawner()
@@ -167,6 +170,44 @@ test("the runtime bridge forwards a devbox's names requests, and the devbox repo
   await f.verifyZeroSurvivors()
 })
 
+test("a devbox sends to an agent on another host through the laptop, and reports a lost reply as pending", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot), seen: Array<[string, Record<string, unknown>]> = []
+  let mode: "stored" | "pending" | "older" = "stored"
+  const ok = (result: unknown) => ({ protocol: REQUEST_PROTOCOL, requestId: randomUUID(), ok: true, result })
+  transport.peer.onRequest(async (channel, payload) => {
+    const value = payload as Record<string, unknown>
+    seen.push([channel, value])
+    if (channel === "names" && value.op === "resolve") return ok({ state: "resolved", agent: { agentId: value.target, hostId: gamma, host: "gamma", name: null } })
+    if (channel !== "message") throw new Error("unexpected " + channel)
+    if (mode === "older") throw new Error("UNSUPPORTED_CAPABILITY")
+    return ok(mode === "stored" ? { state: "stored", reason: null } : { state: "pending" })
+  })
+  const send = (target = randomUUID()) => f.request({ op: "send", callerAgentId: a, target, text: "hello" }) as Promise<{ state: string; messageId: string; to: { agentId: string; hostId: string; host: string } }>
+  const accepted = await send()
+  assert.deepEqual([accepted.state, accepted.to.hostId, accepted.to.host], ["accepted", gamma, "gamma"])
+  assert.equal((await records.sent.get(accepted.messageId))?.state, "accepted")
+  const forwarded = seen.filter(([channel]) => channel === "message").map(([, value]) => value)
+  assert.equal(forwarded.length, 1)
+  const item = forwarded[0]!.item as { key: { senderHostId: string; senderAgentId: string; messageId: string; kind: string }; receiver: { hostId: string; agentId: string } }
+  assert.deepEqual([forwarded[0]!.op, item.key.senderHostId, item.key.senderAgentId, item.key.messageId, item.key.kind, item.receiver], ["send", f.paths.hostKey, a, accepted.messageId, "request", { hostId: gamma, agentId: accepted.to.agentId }])
+  mode = "pending"
+  const pending = await send()
+  assert.equal(pending.state, "pending")
+  const outgoing = await transport.request("live-request", { op: "message-outgoing" }, { timeoutMs: 10000 }) as { ok: boolean; result: { items: Array<{ key: { messageId: string } }> } }
+  assert.deepEqual(outgoing.result.items.map(value => value.key.messageId), [pending.messageId])
+  mode = "older"
+  assert.deepEqual(await f.failure(send()), { code: "UNAVAILABLE", message: OLD_LAPTOP })
+  transport.close(); await transport.closed
+  const absent = await until(async () => {
+    const failure = await f.failure(send())
+    return failure.message === NOT_CONNECTED ? failure : undefined
+  }, 15000)
+  assert.equal(absent.code, "UNAVAILABLE")
+  await f.verifyZeroSurvivors()
+})
+
 test("forgetting a named agent on a connected devbox frees its name on the laptop, and a failure does not fail the forget", { timeout: 60000 }, async t => {
   const { f, transport } = await remote(t)
   await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
@@ -189,5 +230,70 @@ test("forgetting a named agent on a connected devbox frees its name on the lapto
   assert.deepEqual(seen.slice(3), [{ op: "claim", agentId: b, name: null }])
   assert.deepEqual((await f.events()).filter(event => event.type === "name_release_failed").map(event => [event.agentId, event.message]), [[b, OLD_LAPTOP]])
   assert.equal((await createNameStore(f.paths.persistentRoot).list()).size, 0)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the laptop's hello through the bridge records the hub and pool marker and makes that bridge the relay owner, and a pool box refuses messaging", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, b = (await f.start()).agentId, hub = "e".repeat(64), records = createRecords(f.paths.persistentRoot)
+  const hello = (body: Record<string, unknown>) => transport.request("live-request", { op: "message-hello", hubHostId: hub, pool: false, removed: [], ...body }, { timeoutMs: 10000 }) as Promise<{ ok: boolean; result: { state: string; handlerGeneration: string; empty: boolean; owner: boolean }; error: { code: string; message: string } }>
+  const first = await hello({})
+  assert.ok(first.ok)
+  assert.deepEqual(first.result, { state: "hello", handlerGeneration: (await f.handler()).generation, empty: true, owner: true })
+  const state = await records.host()
+  assert.deepEqual([state.hubHostId, state.pool, typeof state.at], [hub, false, "string"])
+  assert.ok((await hello({ pool: null })).ok)
+  assert.equal((await records.host()).pool, false)
+  assert.ok((await hello({ pool: true })).ok)
+  assert.equal((await records.host()).pool, true)
+  assert.deepEqual(await f.failure(f.request({ op: "send", callerAgentId: a, target: b, text: "hi" })), { code: "INVALID", message: CHILDREN_REFUSED })
+  const item = requestItem({ sender: { hostId: beta }, receiver: { hostId: f.paths.hostKey, agentId: a } })
+  const stored = await transport.request("live-request", { op: "message-store", item, from: { name: "scout", host: "beta" } }, { timeoutMs: 10000 }) as { ok: boolean; error: { code: string; message: string } }
+  assert.deepEqual([stored.ok, stored.error.message], [false, CHILDREN_REFUSED])
+  const own = await hello({ hubHostId: f.paths.hostKey })
+  assert.deepEqual([own.ok, own.error.code], [false, "INVALID"])
+  assert.deepEqual([(await hello({ removed: Array.from({ length: 1025 }, () => beta) })).ok, (await hello({ pool: "yes" })).ok], [false, false])
+  assert.equal((await records.host()).hubHostId, hub)
+  const moved = "d".repeat(64)
+  assert.ok((await hello({ hubHostId: moved })).ok)
+  assert.equal((await records.host()).hubHostId, moved)
+  assert.deepEqual((await f.events()).filter(event => event.type === "message_hub_changed").map(event => [event.from, event.to]), [[hub, moved]])
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("the laptop's hello applies each host removal once and records it", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot)
+  const received = receivedRecord({ receiverAgentId: a, sender: { hostId: gamma, agentId: randomUUID() } })
+  await records.received.put(received)
+  const hello = (removed: string[]) => transport.request("live-request", { op: "message-hello", hubHostId: "e".repeat(64), pool: false, removed }, { timeoutMs: 10000 }) as Promise<{ ok: boolean }>
+  assert.ok((await hello([gamma, gamma, f.paths.hostKey])).ok)
+  assert.deepEqual(Object.keys((await records.host()).removed), [gamma])
+  assert.deepEqual([(await records.received.get(received.messageId))?.state, (await records.received.get(received.messageId))?.closedReason, await records.tombstones.has("received", received.messageId)], ["closed", "removed", true])
+  assert.ok((await hello([gamma])).ok)
+  assert.equal((await f.events()).filter(event => event.type === "message_hosts_removed").length, 1)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("a laptop hello identifies the relay owner even when applying its removals fails, and the removal is applied on a later hello", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot), directory = join(f.paths.persistentRoot, "messages", "received")
+  const received = receivedRecord({ receiverAgentId: a, sender: { hostId: gamma, agentId: randomUUID() } })
+  await records.received.put(received)
+  await chmod(directory, 0o500)
+  t.after(() => chmod(directory, 0o700))
+  const hello = () => transport.request("live-request", { op: "message-hello", hubHostId: "e".repeat(64), pool: false, removed: [gamma] }, { timeoutMs: 10000 }) as Promise<{ ok: boolean; result: { owner: boolean } }>
+  const first = await hello()
+  assert.deepEqual([first.ok, first.result.owner], [true, true])
+  assert.deepEqual(Object.keys((await records.host()).removed), [])
+  assert.equal((await records.received.get(received.messageId))?.state, "open")
+  assert.equal((await f.events()).filter(event => event.type === "message_removal_failed").length, 1)
+  await chmod(directory, 0o700)
+  assert.ok((await hello()).ok)
+  assert.deepEqual(Object.keys((await records.host()).removed), [gamma])
+  assert.equal((await records.received.get(received.messageId))?.closedReason, "removed")
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

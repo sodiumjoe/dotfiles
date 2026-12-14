@@ -97,7 +97,8 @@ async function dispatch(request: { id: string | number; method?: string; params?
     for (const id of current) reply(id, { stopReason: "cancelled" })
   } else if (request.method === "session/prompt") {
     if (params.sessionId !== sessionId || !Array.isArray(params.prompt)) throw new Error("wrong prompt")
-    const text = params.prompt.filter((value: { type: string }) => value.type === "text").map((value: { text: string }) => value.text).join("\n")
+    const prompted = params.prompt.filter((value: { type: string }) => value.type === "text").map((value: { text: string }) => value.text).join("\n")
+    const text = /<<<agency-message ([0-9a-f]{8})>>>\n([\s\S]*)\n<<<end agency-message \1>>>/.exec(prompted)?.[2] ?? prompted
     if (text === "auth-required") { send({ jsonrpc: "2.0", id: request.id, error: { code: -32000, message: "AUTH_REQUIRED" } }); return }
     if (text === "fail") { process.exit(2) }
     if (text === "provider-busy") { send({ jsonrpc: "2.0", id: request.id, error: { code: -32042, message: "Provider busy", data: { retry: true } } }); return }
@@ -110,7 +111,9 @@ async function dispatch(request: { id: string | number; method?: string; params?
       send({ jsonrpc: "2.0", id: 1, method: "session/request_permission", params: { sessionId, toolCall, options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }, { optionId: "reject-once", name: "Reject", kind: "reject_once" }] } })
       try { await wait } finally { clearInterval(failure) }
     }
-    if (text === "held") await new Promise<void>(resolve => {
+    if (text === "partial-held") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "partial:" } })
+    if (text === "long-held") update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: "L".repeat(70000) } })
+    if (text === "held" || text === "partial-held" || text === "long-held") await new Promise<void>(resolve => {
       release = resolve
       const timer = setInterval(() => { void exists("release-prompt").then(ready => { if (ready) { clearInterval(timer); resolve() } }) }, 10)
       timer.unref()
@@ -133,9 +136,9 @@ async function dispatch(request: { id: string | number; method?: string; params?
     if (text === "malformed-update") update({ sessionUpdate: "tool_call_update", toolCallId: "fixture-tool", status: "stalled" })
     if (text === "history") for (let index = 0; index < 8300; index++) update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: String(index) } })
     update({ sessionUpdate: "agent_message_chunk", content: { type: "text", text: `answer:${text}` } })
-    await history(text, `answer:${text}`)
+    await history(prompted, `answer:${text}`)
     promptIds.delete(request.id)
-    reply(request.id, { stopReason: "end_turn" })
+    reply(request.id, { stopReason: text === "max-tokens" ? "max_tokens" : "end_turn" })
     if (text === "permission-after-turn") setTimeout(() => send({ jsonrpc: "2.0", id: "after-turn", method: "session/request_permission", params: { sessionId, toolCall: { toolCallId: "after-turn-tool", title: "Background follow-up", kind: "execute" }, options: [{ optionId: "allow-once", name: "Allow", kind: "allow_once" }, { optionId: "reject-once", name: "Reject", kind: "reject_once" }] } }), 50)
   } else if (request.method === "authenticate") throw new Error("interactive fixture auth forbidden")
   else send({ jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "Unsupported fixture method" } })

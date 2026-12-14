@@ -10,6 +10,8 @@ import type { HandoffStatus, PromptResult } from "./core.js"
 import type { AgentAddress } from "../names/hub.js"
 import { BAD_TARGET, isName, parseName } from "../names/store.js"
 import { longText, validated } from "../delegation/requests.js"
+import type { MessageRow, SendResult } from "../messaging/commands.js"
+import { BAD_MESSAGE_REF, EMPTY_TEXT, MESSAGE_TEXT_BYTES, SEND_TIMEOUT_MS, TEXT_TOO_LARGE } from "../messaging/model.js"
 import { parseRequestFailure, RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import type { ModelListing } from "./models.js"
 import type { RosterRow, Transcript } from "./roster.js"
@@ -27,14 +29,19 @@ export type LiveOperation =
   | { op: "delegate"; action: "start" | "ask" | "stop" | "list"; callerAgentId: string; cwd: string; task?: string; ref?: string; backendId?: ProviderId; model?: string; mode?: string; childId?: string; text?: string }
   | { op: "resolve"; target: string }
   | { op: "name"; target: string; name: string | null; callerAgentId?: string }
+  | { op: "send"; callerAgentId: string; target: string; text: string }
+  | { op: "reply"; callerAgentId: string; messageId: string; text: string; final: boolean }
+  | { op: "messages"; callerAgentId: string }
+  | { op: "message-close"; callerAgentId: string; messageId: string }
 export type LiveRequest = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & LiveOperation
 export type LiveResult = { state: "agent"; agent: RosterRow } | PromptResult | { state: "agents"; handlerGeneration: string; agents: RosterRow[]; handoff?: HandoffStatus }
   | { state: "forgotten"; agentId: string } | ConversationExcerpt | Transcript
   | { state: "models"; defaultBackendId: ProviderId; backends: ModelListing[] } | { state: "permissions"; snapshot: PermissionSnapshot } | { state: "permission"; receipt: PermissionReceipt }
   | { state: "delegate"; value: JsonObject } | { state: "resolved"; agent: AgentAddress } | { state: "named"; agent: AgentAddress }
+  | SendResult | { state: "replied"; messageId: string; reply: number; final: boolean } | { state: "messages"; messages: MessageRow[] } | { state: "closed"; messageId: string }
 export type LiveReply = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & ({ ok: true; result: LiveResult } | { ok: false; error: RequestFailure })
 
-const PROMPT_BYTES = 262144, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+const PROMPT_BYTES = 262144, UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/, MESSAGE_PREFIX = /^[0-9a-f]{8}$/
 function invalid(message: string): never { throw new RequestError("INVALID", message) }
 function name(value: unknown, label: string): string { if (typeof value !== "string" || !value.trim() || value.length > 1024) invalid(label + " must be a non-empty string"); return value }
 const optional = <T>(v: Record<string, unknown>, key: string, parse: (value: unknown) => T): { [key: string]: T } => Object.hasOwn(v, key) ? { [key]: parse(v[key]) } : {}
@@ -47,6 +54,14 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
   const uuid = (value: unknown, key: string): string => { try { return id(value) } catch { return invalid(key + " must be a canonical UUID") } }
   const agent = (): string => uuid(v.agentId, "agentId"), base = { protocol: REQUEST_PROTOCOL, requestId }
   const target = (): string => typeof v.target === "string" && (UUID.test(v.target) || isName(v.target)) ? v.target : invalid(BAD_TARGET)
+  const caller = (): string => uuid(v.callerAgentId, "callerAgentId")
+  const messageRef = (): string => typeof v.messageId === "string" && (UUID.test(v.messageId) || MESSAGE_PREFIX.test(v.messageId)) ? v.messageId : invalid(BAD_MESSAGE_REF)
+  const messageText = (): string => {
+    if (typeof v.text !== "string" || !v.text.isWellFormed()) return invalid("message text must be well-formed text")
+    if (!v.text.length) return invalid(EMPTY_TEXT)
+    if (Buffer.byteLength(v.text) > MESSAGE_TEXT_BYTES) return invalid(TEXT_TOO_LARGE)
+    return v.text
+  }
   try {
     if (v.op === "start") {
       fields(["agentId", "cwd", "environment"], ["backendId", "model", "mode", "settings"])
@@ -88,6 +103,14 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
       fields(["target", "name"], ["callerAgentId"])
       return { ...base, op: "name", target: target(), name: v.name === null ? null : parseName(v.name), ...optional(v, "callerAgentId", value => uuid(value, "callerAgentId")) }
     }
+    if (v.op === "send") { fields(["callerAgentId", "target", "text"]); return { ...base, op: "send", callerAgentId: caller(), target: target(), text: messageText() } }
+    if (v.op === "reply") {
+      fields(["callerAgentId", "messageId", "text", "final"])
+      if (typeof v.final !== "boolean") invalid("final must be a boolean")
+      return { ...base, op: "reply", callerAgentId: caller(), messageId: messageRef(), text: messageText(), final: v.final }
+    }
+    if (v.op === "messages") { fields(["callerAgentId"]); return { ...base, op: "messages", callerAgentId: caller() } }
+    if (v.op === "message-close") { fields(["callerAgentId", "messageId"]); return { ...base, op: "message-close", callerAgentId: caller(), messageId: messageRef() } }
   } catch (error) { if (error instanceof RequestError) throw error; invalid("invalid " + String(v.op) + " request") }
   return invalid("unknown operation " + String(v.op).slice(0, 64))
 }
@@ -103,7 +126,7 @@ export function parseLiveReply(raw: unknown, request: LiveRequest): LiveReply {
   return { protocol: REQUEST_PROTOCOL, requestId: request.requestId, ok: true, result: object(v.result) as LiveResult }
 }
 
-export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : ["agents", "permissions", "excerpt", "transcript", "resolve", "name"].includes(op) ? 10000 : 300000 }
+export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : op === "send" ? SEND_TIMEOUT_MS : ["agents", "permissions", "excerpt", "transcript", "resolve", "name", "reply", "messages", "message-close"].includes(op) ? 10000 : 300000 }
 
 export async function exchangeLive(socket: Socket, request: LiveRequest, timeoutMs = liveTimeout(request.op)): Promise<LiveReply> {
   try {

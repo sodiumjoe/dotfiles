@@ -4,12 +4,13 @@ import { randomUUID } from "node:crypto"
 import type { JsonObject } from "../agent/session-config.js"
 import { AgentError, type AgentTuple } from "../agent/types.js"
 
-export type PermissionClient = { connectionId: string; send(frame: JsonObject): void; prompts?: boolean }
+export type PermissionClient = { connectionId: string; send(frame: JsonObject): void; prompts?: boolean; messages?: boolean }
 export type PermissionBroker = {
   open(target: AgentTuple, providerId: string | number, params: JsonObject): string | Promise<string>
   attach(target: AgentTuple, client: PermissionClient): void
   attached(target: AgentTuple): number
   promptAttached(target: AgentTuple): number
+  messageAttached(target: AgentTuple): number
   decision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   detach(connectionId: string, target?: AgentTuple): void
   invalidate(target: AgentTuple): void
@@ -24,6 +25,7 @@ function declined(params: JsonObject): JsonObject {
 export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd?(target: AgentTuple): string; respond(target: AgentTuple, id: string | number, result: JsonObject): unknown }): PermissionBroker {
   const requests = new Map<string, Request>(), clients = new Map<string, { client: PermissionClient; targets: Set<string>; offers: Map<string, Request> }>()
   const send = (client: PermissionClient, frame: JsonObject): void => { try { client.send(frame) } catch { detach(client.connectionId) } }
+  const count = (target: AgentTuple, matches: (client: PermissionClient) => boolean): number => { let found = 0; for (const value of clients.values()) if (matches(value.client) && value.targets.has(tupleKey(target))) found++; return found }
   function offer(request: Request, connectionId: string): void {
     const attached = clients.get(connectionId)
     if (!attached?.targets.has(tupleKey(request.target)) || request.offers.has(connectionId)) return
@@ -79,7 +81,8 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
       for (const request of requests.values()) if ((!input.routing || request.ref) && tupleKey(request.target) === tupleKey(target)) offer(request, client.connectionId)
     },
     attached(target) { let count = 0; for (const value of clients.values()) if (value.targets.has(tupleKey(target))) count++; return count },
-    promptAttached(target) { let count = 0; for (const value of clients.values()) if (value.client.prompts === true && value.targets.has(tupleKey(target))) count++; return count },
+    promptAttached(target) { return count(target, client => client.prompts === true) },
+    messageAttached(target) { return count(target, client => client.prompts === true && client.messages === true) },
     async decision(connectionId, requestId, result) {
       const attached = clients.get(connectionId), request = attached?.offers.get(String(requestId))
       if (!attached || !request || requests.get(request.key) !== request) return false
