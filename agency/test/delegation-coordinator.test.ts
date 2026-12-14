@@ -1408,6 +1408,30 @@ test("a sender host on an older build gets child offers only while its delegated
   assert.deepEqual(again.offers.filter(value => value.messageId === messageId).map(value => value.ref.permissionId).sort(), [agent(136), agent(137)])
 })
 
+test("a sender host's prompts come back when its new generation's messaging support is announced after the restart push", { timeout: 5000 }, async () => {
+  const receiver = agent(138), messageId = randomUUID(), hosts = [host(devbox, "climate")]
+  let capable = true
+  const { coordinator, sent, messageRows, messageOffers } = world(hosts, { messages: { capable: () => capable } })
+  messageRows.set(own, [messageRow(own, receiver, parentA, messageId, 138)])
+  await messageOffers.read(own)
+  await until(async () => pushes(sent).some(carries) ? true : undefined)
+  capable = false
+  const before = pushes(sent).length
+  hosts[0] = { ...host(devbox, "climate"), handlerGeneration: agent(97) }
+  coordinator.changed(devbox)
+  await until(async () => pushes(sent).length > before ? true : undefined)
+  assert.equal(carries(pushes(sent).at(-1)!), false)
+  capable = true
+  const restarted = pushes(sent).length
+  coordinator.offersChanged(messageOffers.senders().filter(sender => sender.hostId === devbox), false)
+  const back = await until(async () => pushes(sent).slice(restarted).find(carries))
+  assert.deepEqual(back.offers.map(value => [value.childId, value.messageId]), [[receiver, messageId]])
+  const after = pushes(sent).length
+  coordinator.offersChanged(messageOffers.senders().filter(sender => sender.hostId === devbox), false)
+  await pause(30)
+  assert.equal(pushes(sent).length, after)
+})
+
 test("a pool box whose messaging stores are not empty is neither chosen nor deleted", { timeout: 5000 }, async () => {
   let clock = T0
   const hosts = [host(devbox, "climate"), host(boxId(1), "climate-agency-0001"), host(boxId(2), "climate-agency-0002")]

@@ -47,6 +47,7 @@ async function world(t: TestContext, options: { listed?: boolean; settled?(): Pr
     hook: undefined as Hook | undefined,
     requests: [] as Array<{ hostId: string; op: string; kind?: ItemKind }>,
     hellos: [] as Array<{ hostId: string; pool: boolean | null; removed: string[] }>,
+    supported: [] as string[],
   }
   const messageLabel = async (hostId: string, agentId: string): Promise<FromLabel> => ({ name: names.get(agentId) ?? null, host: hostLabel(hostId) })
   async function side(hostId: string) {
@@ -108,6 +109,7 @@ async function world(t: TestContext, options: { listed?: boolean; settled?(): Pr
     poolStatus: hostId => state.pools.get(hostId) ?? null,
     removals,
     settled: async () => { settles++; await options.settled?.() },
+    supported: hostId => { state.supported.push(hostId) },
     log: event => { events.push(event) },
   })
   const kinds = (hostId: string, op = "message-store") => state.requests.filter(request => request.hostId === hostId && request.op === op).map(request => request.kind ?? request.op)
@@ -243,6 +245,24 @@ test("a host that comes back online gets a hello at once, without waiting for th
   await pass(w, gamma)
   assert.equal(hellos(), before + 2)
   assert.deepEqual(w.state.hellos.at(-1), { hostId: gamma, pool: false, removed: [] })
+})
+
+test("support that turns yes for a host's generation is announced once per generation", async t => {
+  const w = await world(t)
+  w.state.old.add(gamma)
+  await start(w)
+  assert.deepEqual(w.state.supported, [beta])
+  w.state.hosts = [{ ...remote(beta, "beta"), handlerGeneration: "gen-restarted" }, remote(gamma, "gamma")]
+  await pass(w, beta)
+  assert.deepEqual(w.state.supported, [beta, beta])
+  w.mover.tick()
+  await w.mover.settled()
+  await pass(w, beta)
+  assert.deepEqual(w.state.supported, [beta, beta])
+  w.state.old.delete(gamma)
+  w.state.hosts = [{ ...remote(beta, "beta"), handlerGeneration: "gen-restarted" }, { ...remote(gamma, "gamma"), handlerGeneration: "gen-updated" }]
+  await pass(w, gamma)
+  assert.deepEqual(w.state.supported, [beta, beta, gamma])
 })
 
 test("ready resolves once and later calls do not wait", async t => {

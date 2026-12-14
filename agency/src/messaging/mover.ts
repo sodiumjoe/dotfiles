@@ -19,6 +19,7 @@ export type MoverInput = {
   poolStatus(hostId: string): boolean | null
   removals: Removals
   settled(): Promise<void>
+  supported?(hostId: string): void
   now?(): number
   log?(event: { type: string } & Record<string, unknown>): void
 }
@@ -128,9 +129,11 @@ export function createMover(input: MoverInput): Mover {
     const generation = value.handlerGeneration
     try {
       const answer = await call(hostId, { op: "message-hello", hubHostId: own, pool: await poolOf(hostId), removed: input.removals.list().slice(-REMOVED_LIMIT) })
+      const known = support.get(hostId), turned = known?.state !== "yes" || known.generation !== generation
       support.set(hostId, { state: "yes", generation })
       if (typeof answer.empty === "boolean") empties.set(hostId, answer.empty)
       await readmit([hostId])
+      if (turned) try { input.supported?.(hostId) } catch (error) { log?.({ type: "message_supported_failed", hostId, message: errorText(error) }) }
     } catch (error) {
       if (unsupported(error)) { support.set(hostId, { state: "no", generation }); return }
       log?.({ type: "message_hello_failed", hostId, message: errorText(error) })

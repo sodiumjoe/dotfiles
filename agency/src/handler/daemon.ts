@@ -378,7 +378,8 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     mover = createMover({ root, hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), enrolled: async () => (await inventory.list()).map(value => value.hostId),
       request: (hostId, payload, signal) => hosts.request({ hostId, channel: "live-request", payload }, signal ?? AbortSignal.timeout(STORE_TIMEOUT_MS)).then(unwrapReply),
       messageLabel, hostLabel: messageHost, poolStatus: hostId => delegation.poolStatus(hostId), removals,
-      settled: () => remoteHosts.settled(READY_TIMEOUT_MS).then(() => laptopNames?.settled()), log: event => events.append(event) })
+      settled: () => remoteHosts.settled(READY_TIMEOUT_MS).then(() => laptopNames?.settled()),
+      supported: hostId => { delegation.offersChanged(passing.senders().filter(sender => sender.hostId === hostId), false); void passing.read(hostId) }, log: event => events.append(event) })
     const isLaptop = (): boolean => remoteHosts.hosts().length > 0
     delegateEntry = createDelegateEntry({ core: servedCore, outbox: outboxes, hostId: options.paths.hostKey, isLaptop, coordinator: delegation, upward: payload => relay.upward(payload), owners: () => relay.owners() })
     const decideChild = async (parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> => {
