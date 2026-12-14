@@ -372,3 +372,18 @@ test("a host that refuses the hello gets no moves, and a send to it reports an o
   assert.equal(w.mover.supports(gamma), true)
   await assert.rejects(w.mover.forward(item, gamma), { code: "INVALID" })
 })
+
+test("a request toward an enrolled host the rosters have not listed waits, even before its pool status is known", async t => {
+  const w = await world(t, { listed: false })
+  w.state.pools.clear()
+  const l1 = w.laptop.agent(), g1 = w.c.agent(), g2 = w.c.agent()
+  const item = await w.laptop.queue(l1, g1)
+  await pass(w, own)
+  assert.deepEqual((await w.laptop.queues.outbox.list()).map(value => value.key.messageId), [item.key.messageId])
+  assert.deepEqual(await w.laptop.queues.inbox.list(l1), [])
+  await assert.rejects(w.laptop.commands.send(l1, g2, "hi"), { code: "UNAVAILABLE", message: unreachable("gamma") })
+  w.state.pools.set(gamma, false)
+  w.state.hosts = [remote(beta, "beta"), remote(gamma, "gamma")]
+  await pass(w, gamma)
+  assert.deepEqual((await w.c.queues.inbox.list(g1)).map(entry => entry.item.key.messageId), [item.key.messageId])
+})

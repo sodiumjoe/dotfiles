@@ -147,14 +147,18 @@ export function createMover(input: MoverInput): Mover {
   }
 
   async function classify(item: MessageItem, source: string): Promise<Verdict> {
-    const destination = itemDestination(item).hostId, value = destination === own ? undefined : host(destination)
-    if (destination !== own && (input.removals.has(destination) || !value && !(await input.enrolled()).includes(destination))) return { type: "removed", reason: hostRemoved(label(destination)) }
-    if (item.key.kind === "request") {
-      const refused = await poolRefusal(source, destination)
-      if (refused !== null) return { type: "refused", reason: refused }
+    const destination = itemDestination(item).hostId
+    const refusal = async (): Promise<Verdict | null> => {
+      const refused = item.key.kind === "request" ? await poolRefusal(source, destination) : null
+      return refused === null ? null : { type: "refused", reason: refused }
     }
-    if (destination === own) return { type: "ready" }
-    if (!value || value.state === "offline" || value.state === "connecting") return { type: "offline", reason: unreachable(label(destination)) }
+    if (destination === own) return await refusal() ?? { type: "ready" }
+    const value = host(destination)
+    if (input.removals.has(destination) || !value && !(await input.enrolled()).includes(destination)) return { type: "removed", reason: hostRemoved(label(destination)) }
+    if (!value) return { type: "offline", reason: unreachable(label(destination)) }
+    const refused = await refusal()
+    if (refused !== null) return refused
+    if (value.state === "offline" || value.state === "connecting") return { type: "offline", reason: unreachable(label(destination)) }
     const state = supportState(destination)
     if (value.state === "outdated" || state === "no") return { type: "older", reason: olderHost(label(destination)) }
     return state === "unknown" ? { type: "unknown", reason: unreachable(label(destination)) } : { type: "ready" }
