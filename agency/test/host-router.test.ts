@@ -265,3 +265,21 @@ test("with strict false a reconnecting bridge takes over at once", async () => {
   assert.deepEqual(await at(), ["first", "first:delegate"])
   hosts.close()
 })
+
+test("identify moves the relay owner only while strict is true", async () => {
+  let strict = false
+  const { hosts, relay, peer, register, at } = relayPeers(() => strict)
+  const first = peer("first"), second = peer("second")
+  await register(first.value)
+  await register(second.value)
+  assert.equal(relay.identify(first.value), false)
+  assert.deepEqual(await at(), ["second", "second:delegate"])
+  assert.equal(relay.identified(), false)
+  assert.equal(relay.identify(second.value), true)
+  assert.equal(relay.identified(), true)
+  strict = true
+  assert.equal(relay.identify(first.value), true)
+  assert.deepEqual(await at(), ["first", "first:delegate"])
+  assert.equal(relay.identified(), true)
+  hosts.close()
+})

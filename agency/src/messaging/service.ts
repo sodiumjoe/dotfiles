@@ -70,13 +70,21 @@ export function createMessaging(input: MessagingInput): Messaging {
     held: agentId => handling.held(agentId),
     ...(log ? { log } : {}),
   })
+  const removed = async (hostIds: string[]): Promise<void> => {
+    const state = await records.host()
+    const added = [...new Set(hostIds)].filter(id => id !== input.hostId && !Object.hasOwn(state.removed, id))
+    if (added.length === 0) return
+    await lifecycle.removed(added)
+    const at = new Date(now()).toISOString()
+    await records.setHost(host => { for (const id of added) host.removed[id] ??= at })
+  }
   let ticking: Promise<void> = Promise.resolve(), hubKnown = false
   void records.host().then(state => { if (state.hubHostId !== null) hubKnown = true }, error => log?.({ type: "message_host_state_failed", message: errorText(error) }))
   const hello = async (value: Hello, context: BridgeContext): Promise<JsonObject> => {
     if (value.hubHostId === input.hostId) throw new RequestError("INVALID", "invalid message request")
     const at = new Date(now()).toISOString()
     let previous: string | null = null
-    const state = await records.setHost(host => {
+    await records.setHost(host => {
       if (host.hubHostId !== null && host.hubHostId !== value.hubHostId) previous = host.hubHostId
       host.hubHostId = value.hubHostId
       if (value.pool !== null) host.pool = value.pool
@@ -84,12 +92,8 @@ export function createMessaging(input: MessagingInput): Messaging {
     })
     hubKnown = true
     if (previous !== null) log?.({ type: "message_hub_changed", from: previous, to: value.hubHostId })
-    const added = [...new Set(value.removed)].filter(id => id !== input.hostId && !Object.hasOwn(state.removed, id))
-    if (added.length > 0) {
-      await lifecycle.removed(added)
-      await records.setHost(host => { for (const id of added) host.removed[id] ??= at })
-    }
     const owner = context.source === "peer" && input.identify ? input.identify(context) : false
+    try { await removed(value.removed) } catch (error) { log?.({ type: "message_removal_failed", message: errorText(error) }) }
     return { state: "hello", handlerGeneration: input.generation, empty: await exchange.empty(), owner }
   }
   const step = async (restores: boolean): Promise<void> => {
@@ -133,7 +137,7 @@ export function createMessaging(input: MessagingInput): Messaging {
       await records.clearForgotten([agentId])
       core.touch()
     },
-    removed: hostIds => lifecycle.removed(hostIds),
+    removed,
     async flushed() {
       await ticking
       await handling.flushed()

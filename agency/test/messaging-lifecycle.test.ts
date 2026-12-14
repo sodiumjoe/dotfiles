@@ -209,3 +209,21 @@ test("a removed host closes sent records toward it with a failed reply, closes r
   assert.deepEqual([await w.queues.seen.has(gamma, fromGamma.key), await w.queues.seen.has(beta, fromBeta.key)], [false, true])
   assert.deepEqual(await w.queues.outbox.list(), [])
 })
+
+test("a removed host's outbox items are withdrawn, so a host whose only traffic was with it can empty", async () => {
+  const w = await world(), sender = randomUUID(), receiver = randomUUID()
+  const to = { agentId: randomUUID(), hostId: gamma, host: "gamma", name: null }
+  const record = sentRecord({ senderAgentId: sender, to, createdAt: at(w.clock.now), activityAt: at(w.clock.now) })
+  await w.records.sent.put(record)
+  await w.queues.outbox.add(messageItem("request", { sender: { hostId: own, agentId: sender }, receiver: { hostId: gamma, agentId: to.agentId }, messageId: record.messageId }, own, gamma))
+  const fromGamma = await storedRequest(w, receiver, gamma)
+  const answer = (hostId: string, agentId: string, messageId: string) => messageItem("reply", { sender: { hostId, agentId }, receiver: { hostId: own, agentId: receiver }, messageId }, hostId, own)
+  await w.queues.outbox.add(answer(gamma, fromGamma.key.senderAgentId, fromGamma.key.messageId))
+  const keep = await w.queues.outbox.add(answer(beta, randomUUID(), randomUUID()))
+  await w.lifecycle.removed([gamma])
+  assert.deepEqual((await w.queues.outbox.list()).map(item => item.key), [keep.key])
+  assert.deepEqual(w.events.filter(event => event.type === "message_reply_dropped").map(event => [event.messageId, event.hostId]), [[fromGamma.key.messageId, gamma]])
+  await w.queues.outbox.remove([keep.key])
+  await w.queues.inbox.dropAgent(sender)
+  assert.equal(await w.exchange.empty(), true)
+})

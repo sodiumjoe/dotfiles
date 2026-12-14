@@ -109,9 +109,9 @@ export function registerHostRouter(input: { bridge: HandlerBridge; router: HostR
     identify(peer) {
       const owner = owners.find(value => value.peer === peer)
       if (!owner) return false
-      current = owner
-      identified = true
-      return true
+      if (input.strict?.()) current = owner
+      identified = current === owner
+      return identified
     },
     identified: () => identified,
     upward: async (payload, signal, channel = "delegate") => {

@@ -60,6 +60,7 @@ import { createMessaging, type Messaging } from "../messaging/service.js"
 import { MESSAGE_OPS } from "../messaging/ops.js"
 import { UNAVAILABLE_MESSAGING } from "../messaging/model.js"
 import { markForgotten } from "../messaging/records.js"
+import { createRemovals } from "../messaging/removals.js"
 import { hostname } from "node:os"
 
 export type HandlerOptions = {
@@ -319,6 +320,9 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       onFailure: message => events.append({ type: "remote_listing_failed", message: message.slice(0, 512) }),
     })
     let laptopNames: LaptopNames | undefined
+    const removals = createRemovals(root)
+    await removals.load().catch(error => events.append({ type: "message_removals_failed", message: String(error).slice(0, 512) }))
+    void servedMessaging.removed(removals.list()).catch(error => events.append({ type: "message_removal_failed", message: String(error).slice(0, 512) }))
     remotes = createRemoteRosters({
       list: () => inventory.list(),
       wait: async (hostId, after, waitMs) => text(object(await hosts.request({ hostId, channel: "live-wait", payload: { after, waitMs } }, undefined, waitMs + 5000)).revision),
@@ -328,7 +332,11 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         return { handlerGeneration: text(reply.handlerGeneration), agents: reply.agents as RosterRow[] }
       },
       listing,
-      forget: async hostId => { await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten() },
+      forget: async hostId => {
+        await removals.record(hostId)
+        await servedMessaging.removed([hostId]).catch(error => events.append({ type: "message_removal_failed", hostId, message: String(error).slice(0, 512) }))
+        await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten()
+      },
       log: event => events.append(event),
       onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId) },
     })

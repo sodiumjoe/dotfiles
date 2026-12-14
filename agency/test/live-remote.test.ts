@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
-import { stat } from "node:fs/promises"
+import { chmod, stat } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
@@ -236,5 +236,26 @@ test("the laptop's hello applies each host removal once and records it", { timeo
   assert.deepEqual([(await records.received.get(received.messageId))?.state, (await records.received.get(received.messageId))?.closedReason, await records.tombstones.has("received", received.messageId)], ["closed", "removed", true])
   assert.ok((await hello([gamma])).ok)
   assert.equal((await f.events()).filter(event => event.type === "message_hosts_removed").length, 1)
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("a laptop hello identifies the relay owner even when applying its removals fails, and the removal is applied on a later hello", { timeout: 60000 }, async t => {
+  const { f, transport } = await remote(t)
+  await until(async () => await stat(join(f.paths.persistentRoot, "relay-owner.json")).then(() => true, () => undefined), 15000)
+  const a = (await f.start()).agentId, records = createRecords(f.paths.persistentRoot), directory = join(f.paths.persistentRoot, "messages", "received")
+  const received = receivedRecord({ receiverAgentId: a, sender: { hostId: gamma, agentId: randomUUID() } })
+  await records.received.put(received)
+  await chmod(directory, 0o500)
+  t.after(() => chmod(directory, 0o700))
+  const hello = () => transport.request("live-request", { op: "message-hello", hubHostId: "e".repeat(64), pool: false, removed: [gamma] }, { timeoutMs: 10000 }) as Promise<{ ok: boolean; result: { owner: boolean } }>
+  const first = await hello()
+  assert.deepEqual([first.ok, first.result.owner], [true, true])
+  assert.deepEqual(Object.keys((await records.host()).removed), [])
+  assert.equal((await records.received.get(received.messageId))?.state, "open")
+  assert.equal((await f.events()).filter(event => event.type === "message_removal_failed").length, 1)
+  await chmod(directory, 0o700)
+  assert.ok((await hello()).ok)
+  assert.deepEqual(Object.keys((await records.host()).removed), [gamma])
+  assert.equal((await records.received.get(received.messageId))?.closedReason, "removed")
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

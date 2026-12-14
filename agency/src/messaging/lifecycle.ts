@@ -1,5 +1,5 @@
 import type { Exchange } from "./exchange.js"
-import { EXPIRED_REASON, EXPIRY_MS, RECEIVER_FORGOTTEN, SENDER_FORGOTTEN, hostRemoved, newNonce, type ItemKind, type MessageItem } from "./model.js"
+import { EXPIRED_REASON, EXPIRY_MS, RECEIVER_FORGOTTEN, SENDER_FORGOTTEN, hostRemoved, itemDestination, newNonce, type ItemKind, type MessageItem } from "./model.js"
 import type { InboxEntry, Queues } from "./queues.js"
 import type { ReceivedRecord, Records, SentRecord } from "./records.js"
 
@@ -88,6 +88,12 @@ export function createLifecycle(input: LifecycleInput): Lifecycle {
     if (gone.size === 0) return
     for (const sent of await records.sent.list()) {
       if (open(sent) && gone.has(sent.to.hostId)) await exchange.failSender(sent.messageId, hostRemoved(sent.to.host))
+    }
+    for (const item of await queues.outbox.list()) {
+      const destination = itemDestination(item).hostId
+      if (!gone.has(destination)) continue
+      await exchange.withdraw(item.key.messageId, [item.key.kind])
+      if (item.key.kind === "reply" || item.key.kind === "approval") log?.({ type: "message_reply_dropped", messageId: item.key.messageId, kind: item.key.kind, n: item.key.n, hostId: destination })
     }
     for (const record of await records.received.list()) {
       if (!open(record) || !gone.has(record.sender.hostId)) continue
