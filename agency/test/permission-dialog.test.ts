@@ -54,9 +54,11 @@ test("the script builds its own window instead of an NSAlert and still reads std
   assert.equal(DIALOG_SCRIPT.includes("runModalForWindow"), true)
   assert.equal(DIALOG_SCRIPT.includes("stopModalWithCode"), true)
   assert.equal(DIALOG_SCRIPT.includes("fileHandleWithStandardInput"), true)
-  assert.equal(DIALOG_SCRIPT.includes('superclass: "NSPanel"'), true)
-  assert.equal(DIALOG_SCRIPT.includes("ObjC.super(this).sendEvent(event)"), true)
-  assert.equal(DIALOG_SCRIPT.includes("performKeyEquivalent"), false)
+  assert.equal(DIALOG_SCRIPT.includes("sendEvent"), false)
+  assert.equal(DIALOG_SCRIPT.includes("ObjC.super"), false)
+  assert.equal(DIALOG_SCRIPT.includes("selectable = false"), true)
+  assert.equal(DIALOG_SCRIPT.includes("selectable = true"), false)
+  assert.equal(DIALOG_SCRIPT.includes('"performKeyEquivalent:"'), true)
 })
 
 test("long content still goes on stdin", () => {
