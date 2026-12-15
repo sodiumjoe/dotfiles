@@ -6,40 +6,112 @@ export type DialogHandle = { result: Promise<number | null>; close(): void }
 
 export const DIALOG_SCRIPT = `ObjC.import("Foundation")
 ObjC.import("AppKit")
-let choices = null
+const MARGIN = 20, GAP = 8, WIDTH = 480, ROW = 28, MAX_BODY = 300, ABORT = 100
 let count = 0
-ObjC.registerSubclass({ name: "AgencyDigitKeys", superclass: "NSView", methods: {
+let target = null
+function stop(code) {
+  $.NSApplication.sharedApplication.stopModalWithCode(code)
+}
+ObjC.registerSubclass({ name: "AgencyDialogTarget", superclass: "NSObject", methods: {
+  "choose:": { types: ["void", ["id"]], implementation: function (sender) {
+    stop(Number(sender.tag))
+  } },
+} })
+ObjC.registerSubclass({ name: "AgencyDialogKeys", superclass: "NSView", methods: {
+  "acceptsFirstResponder": { types: ["bool", []], implementation: function () {
+    return true
+  } },
   "performKeyEquivalent:": { types: ["bool", ["id"]], implementation: function (event) {
     const key = event.charactersIgnoringModifiers.js
     if (key === "\\u001b") {
-      $.NSApplication.sharedApplication.abortModal
+      stop(ABORT)
       return true
     }
-    const index = Number(key) - 1
-    if (!choices || !Number.isInteger(index) || index < 0 || index >= count) return false
-    choices.objectAtIndex(index).performClick(null)
+    const number = /^[1-9]$/.test(key) ? Number(key) : 0
+    if (number < 1 || number > count) return false
+    stop(number)
     return true
   } },
 } })
+function bodyView(text) {
+  const view = $.NSTextView.alloc.initWithFrame($.NSMakeRect(0, 0, WIDTH, 0))
+  view.editable = false
+  view.selectable = true
+  view.drawsBackground = false
+  view.verticallyResizable = true
+  view.horizontallyResizable = false
+  view.setMinSize($.NSMakeSize(0, 0))
+  view.setMaxSize($.NSMakeSize(WIDTH, 10000000))
+  view.textContainer.lineFragmentPadding = 0
+  view.textContainer.setContainerSize($.NSMakeSize(WIDTH, 10000000))
+  view.textContainer.widthTracksTextView = true
+  view.string = text
+  view.font = $.NSFont.systemFontOfSize($.NSFont.systemFontSize)
+  view.sizeToFit
+  return view
+}
+function build(content) {
+  count = content.buttons.length
+  target = $.AgencyDialogTarget.alloc.init
+  const text = bodyView(content.body)
+  const full = Math.ceil(text.frame.size.height)
+  const bodyHeight = Math.min(full, MAX_BODY)
+  const rows = count * ROW + (count - 1) * GAP
+  const width = WIDTH + 2 * MARGIN, height = MARGIN + bodyHeight + GAP + rows + MARGIN, top = MARGIN + rows + GAP
+  const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height))
+  if (full > MAX_BODY) {
+    const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(MARGIN, top, WIDTH, MAX_BODY))
+    scroll.hasVerticalScroller = true
+    scroll.drawsBackground = false
+    scroll.borderType = Number($.NSNoBorder)
+    const inner = scroll.contentSize.width
+    text.setMaxSize($.NSMakeSize(inner, 10000000))
+    text.setFrame($.NSMakeRect(0, 0, inner, full))
+    text.autoresizingMask = Number($.NSViewWidthSizable)
+    text.sizeToFit
+    scroll.documentView = text
+    view.addSubview(scroll)
+  } else {
+    text.setFrameOrigin($.NSMakePoint(MARGIN, top))
+    view.addSubview(text)
+  }
+  content.buttons.forEach((title, index) => {
+    const button = $.NSButton.alloc.initWithFrame($.NSMakeRect(MARGIN, MARGIN + (count - 1 - index) * (ROW + GAP), WIDTH, ROW))
+    button.setButtonType(Number($.NSButtonTypeMomentaryPushIn))
+    button.bezelStyle = Number($.NSBezelStyleRounded)
+    button.title = title
+    button.alignment = Number($.NSTextAlignmentLeft)
+    button.tag = index + 1
+    button.target = target
+    button.action = "choose:"
+    if (index === 0) button.keyEquivalent = "\\r"
+    view.addSubview(button)
+  })
+  const keys = $.AgencyDialogKeys.alloc.initWithFrame($.NSMakeRect(0, 0, 1, 1))
+  view.addSubview(keys)
+  return { view, keys, width, height }
+}
 function run() {
   const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
   const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js
   const content = JSON.parse(text)
   const app = $.NSApplication.sharedApplication
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
-  const alert = $.NSAlert.alloc.init
-  alert.messageText = content.title
-  alert.informativeText = content.body
-  content.buttons.forEach(name => alert.addButtonWithTitle(name))
-  choices = alert.buttons
-  count = content.buttons.length
-  alert.accessoryView = $.AgencyDigitKeys.alloc.initWithFrame($.NSMakeRect(0, 0, 1, 1))
-  alert.window.level = $.NSFloatingWindowLevel
-  alert.layout
+  const built = build(content)
+  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, built.width, built.height), Number($.NSWindowStyleMaskTitled), Number($.NSBackingStoreBuffered), false)
+  panel.title = content.title
+  panel.level = Number($.NSFloatingWindowLevel)
+  panel.hidesOnDeactivate = false
+  panel.contentView = built.view
+  panel.initialFirstResponder = built.keys
+  panel.center
   app.activateIgnoringOtherApps(true)
-  const response = alert.runModal
-  if (response === $.NSModalResponseAbort) return ""
-  return String(response - $.NSAlertFirstButtonReturn + 1)
+  panel.makeKeyAndOrderFront(null)
+  panel.makeFirstResponder(built.keys)
+  const response = Number(app.runModalForWindow(panel))
+  panel.orderOut(null)
+  if (response === ABORT) return ""
+  return String(response)
 }`
 
 function failureMessage(error: ExecFileException, stderr: unknown): string {

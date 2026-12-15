@@ -49,6 +49,13 @@ test("the script runs from a private file and the content goes on stdin", () => 
   assert.equal(calls[0]!.args.some(arg => arg.includes("secret-title")), false)
 })
 
+test("the script builds its own window instead of an NSAlert and still reads stdin", () => {
+  assert.equal(DIALOG_SCRIPT.includes("NSAlert"), false)
+  assert.equal(DIALOG_SCRIPT.includes("runModalForWindow"), true)
+  assert.equal(DIALOG_SCRIPT.includes("stopModalWithCode"), true)
+  assert.equal(DIALOG_SCRIPT.includes("fileHandleWithStandardInput"), true)
+})
+
 test("long content still goes on stdin", () => {
   const { calls, spawn } = fakeSpawn()
   const path = scriptPath()
