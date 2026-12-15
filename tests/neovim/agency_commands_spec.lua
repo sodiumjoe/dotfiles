@@ -140,6 +140,25 @@ describe("Agency native commands", function()
         assert.is_truthy(notices[#notices]:find("Outcome unknown", 1, true))
     end)
 
+    it(":AgencyPermissions lists a request's options in kind order", function()
+        local calls, request = fake_requests()
+        local ref = { hostId = string.rep("b", 64), target = { agentId = "a", handlerGeneration = "h", providerGeneration = "p" }, permissionId = "q", revision = 1 }
+        local offer = { ref = ref, title = "Run", originCwd = "/w", subject = {}, options = {
+            { optionId = "reject", name = "Reject", kind = "reject_once" },
+            { optionId = "always", name = "Always", kind = "allow_always" },
+            { optionId = "once", name = "Once", kind = "allow_once" } } }
+        local received
+        local approvals = require("sodium.agency.permissions").new({ request = request, notify = function() end,
+            select = function(items, opts)
+                if opts.prompt == "Agency routed approvals" then return end
+                received = items
+            end })
+        approvals.open()
+        calls[1].callback(nil, { result = { state = "permissions", hosts = { { hostId = ref.hostId, state = "available", value = { hostId = ref.hostId, pending = { offer } } } }, pending = { offer } } })
+        approvals.choose(ref)
+        assert.are.same({ "once", "always", "reject" }, vim.tbl_map(function(option) return option.optionId end, received))
+    end)
+
     it("enters a remote agent through the laptop Handler and explains a stale one", function()
         local calls, request = fake_requests()
         local notices, launched = {}, nil
