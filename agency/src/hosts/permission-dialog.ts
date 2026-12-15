@@ -1,4 +1,5 @@
 import { execFile, type ExecFileException } from "node:child_process"
+import { chmodSync, readFileSync, statSync, writeFileSync } from "node:fs"
 
 export type DialogContent = { title: string; body: string; buttons: string[] }
 export type DialogHandle = { result: Promise<number | null>; close(): void }
@@ -46,11 +47,29 @@ function failureMessage(error: ExecFileException, stderr: unknown): string {
   return "osascript failed: exit " + (error.code ?? "none") + ", signal " + (error.signal ?? "none") + ", killed " + (error.killed ? "yes" : "no") + ", stderr: " + (detail || "none")
 }
 
-export function showDialog(content: DialogContent, spawn: typeof execFile = execFile): DialogHandle {
+function ensureScript(scriptPath: string): void {
+  try {
+    if (readFileSync(scriptPath, "utf8") === DIALOG_SCRIPT && (statSync(scriptPath).mode & 0o777) === 0o600) return
+  } catch {}
+  writeFileSync(scriptPath, DIALOG_SCRIPT, { mode: 0o600 })
+  chmodSync(scriptPath, 0o600)
+}
+
+export function createDialogRunner(scriptPath: string, spawn: typeof execFile = execFile): (content: DialogContent) => DialogHandle {
+  return content => showDialog(content, scriptPath, spawn)
+}
+
+function showDialog(content: DialogContent, scriptPath: string, spawn: typeof execFile): DialogHandle {
+  try {
+    ensureScript(scriptPath)
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    return { result: Promise.reject(new Error("could not write the permission dialog script: " + (code ?? "unknown error"))), close() {} }
+  }
   let closed = false
   let child: { kill(signal?: NodeJS.Signals): boolean; stdin?: { end(chunk: string): unknown; on?(event: "error", listener: () => void): unknown } | null } | undefined
   const result = new Promise<number | null>((resolve, reject) => {
-    child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", DIALOG_SCRIPT], (error, stdout, stderr) => {
+    child = spawn("/usr/bin/osascript", ["-l", "JavaScript", scriptPath], (error, stdout, stderr) => {
       if (closed) return resolve(null)
       if (error) return reject(new Error(failureMessage(error, stderr)))
       const text = String(stdout).trim()

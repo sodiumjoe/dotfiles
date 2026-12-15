@@ -1,6 +1,9 @@
 import assert from "node:assert/strict"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
 import test from "node:test"
-import { DIALOG_SCRIPT, showDialog, type DialogContent } from "../src/hosts/permission-dialog.js"
+import { createDialogRunner, DIALOG_SCRIPT, type DialogContent, type DialogHandle } from "../src/hosts/permission-dialog.js"
 
 type Callback = (error: Error | null, stdout: string, stderr: string) => void
 
@@ -21,25 +24,67 @@ function fakeSpawn() {
   return { calls, spawn }
 }
 
+function scriptPath(): string {
+  return join(mkdtempSync(join(tmpdir(), "agency-dialog-")), "permission-dialog.js")
+}
+
+function showDialog(content: DialogContent, spawn: never, path = scriptPath()): DialogHandle {
+  return createDialogRunner(path, spawn)(content)
+}
+
 const content: DialogContent = { title: "Agency secret-title", body: "Bash: ls", buttons: ["1  Yes", "2  Always", "3  No"] }
 
-test("the content goes in on stdin, never into the script or the arguments", () => {
+test("the script runs from a private file and the content goes on stdin", () => {
   const { calls, spawn } = fakeSpawn()
-  showDialog(content, spawn)
+  const path = scriptPath()
+  showDialog(content, spawn, path)
   assert.equal(calls[0]!.file, "/usr/bin/osascript")
-  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", "-e", DIALOG_SCRIPT])
+  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", path])
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  assert.equal(readFileSync(path, "utf8"), DIALOG_SCRIPT)
   assert.deepEqual(calls[0]!.written, [JSON.stringify(content)])
   assert.equal(calls[0]!.ended, true)
   assert.equal(DIALOG_SCRIPT.includes("secret-title"), false)
+  assert.equal(readFileSync(path, "utf8").includes("secret-title"), false)
   assert.equal(calls[0]!.args.some(arg => arg.includes("secret-title")), false)
 })
 
 test("long content still goes on stdin", () => {
   const { calls, spawn } = fakeSpawn()
+  const path = scriptPath()
   const long = { ...content, body: "x".repeat(5000) }
-  showDialog(long, spawn)
-  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", "-e", DIALOG_SCRIPT])
+  showDialog(long, spawn, path)
+  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", path])
   assert.deepEqual(calls[0]!.written, [JSON.stringify(long)])
+})
+
+test("a stale script file is rewritten", () => {
+  const { calls, spawn } = fakeSpawn()
+  const path = scriptPath()
+  writeFileSync(path, "stale script", { mode: 0o644 })
+  showDialog(content, spawn, path)
+  assert.equal(readFileSync(path, "utf8"), DIALOG_SCRIPT)
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  assert.equal(calls.length, 1)
+})
+
+test("a script file that can't be written rejects without spawning", async () => {
+  const { calls, spawn } = fakeSpawn()
+  const missing = showDialog(content, spawn, join(scriptPath(), "..", "nowhere", "permission-dialog.js"))
+  await assert.rejects(missing.result, (error: Error) => {
+    assert.match(error.message, /permission dialog script/)
+    assert.equal(error.message.includes("secret-title"), false)
+    return true
+  })
+  const readOnly = join(mkdtempSync(join(tmpdir(), "agency-dialog-")), "locked")
+  mkdirSync(readOnly)
+  chmodSync(readOnly, 0o500)
+  try {
+    if (process.getuid?.() !== 0) await assert.rejects(showDialog(content, spawn, join(readOnly, "permission-dialog.js")).result)
+  } finally {
+    chmodSync(readOnly, 0o700)
+  }
+  assert.equal(calls.length, 0)
 })
 
 test("stdout 3 resolves 3 and an empty line resolves null", async () => {
