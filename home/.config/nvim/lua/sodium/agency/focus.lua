@@ -1,6 +1,7 @@
 local M = {}
 local sent = setmetatable({}, { __mode = "k" })
-local terminal, attached, lost = false, false, nil
+local state = _G.AgencyFocusState or { terminal = false, attached = false }
+_G.AgencyFocusState = state
 
 local function stop(handle)
     if handle and not handle:is_closing() then
@@ -15,7 +16,7 @@ local function capable(client)
 end
 
 local function focused()
-    if not terminal or vim.env.TMUX and not attached then return nil end
+    if not state.terminal or vim.env.TMUX and not state.attached then return nil end
     local manager = require("sodium.agency.screen").manager()
     if manager and manager.widget:get_visible_tab_id() == vim.api.nvim_get_current_tabpage() then return manager end
 end
@@ -52,7 +53,7 @@ local function check()
     if vim.env.TMUX_PANE then vim.list_extend(command, { "-t", vim.env.TMUX_PANE }) end
     command[#command + 1] = "#{session_attached}"
     local function settle(count)
-        attached = (count or 0) ~= 0
+        state.attached = (count or 0) ~= 0
         M.report()
     end
     local ok = pcall(vim.system, command, { text = true }, function(result)
@@ -67,24 +68,24 @@ local function soon()
 end
 
 function M.setup()
-    M.teardown()
+    stop(_G.AgencyFocusTimer)
     local group = vim.api.nvim_create_augroup("AgencyFocus", { clear = true })
     vim.api.nvim_create_autocmd("FocusGained", { group = group, callback = function()
-        stop(lost)
-        lost = nil
-        terminal = true
+        stop(state.lost)
+        state.lost = nil
+        state.terminal = true
         check()
     end })
     vim.api.nvim_create_autocmd("FocusLost", { group = group, callback = function()
-        stop(lost)
+        stop(state.lost)
         local timer = assert(vim.uv.new_timer())
-        lost = timer
+        state.lost = timer
         timer:start(300, 0, vim.schedule_wrap(function()
             stop(timer)
-            if lost ~= timer then return end
-            lost = nil
-            terminal = false
-            M.report()
+            if state.lost ~= timer then return end
+            state.lost = nil
+            state.terminal = false
+            require("sodium.agency.focus").report()
         end))
     end })
     vim.api.nvim_create_autocmd({ "TabEnter", "WinNew", "WinClosed", "BufWinEnter" }, { group = group, callback = soon })
@@ -96,8 +97,8 @@ end
 function M.teardown()
     stop(_G.AgencyFocusTimer)
     _G.AgencyFocusTimer = nil
-    stop(lost)
-    lost = nil
+    stop(state.lost)
+    state.lost, state.terminal, state.attached = nil, false, false
     pcall(vim.api.nvim_del_augroup_by_name, "AgencyFocus")
 end
 
