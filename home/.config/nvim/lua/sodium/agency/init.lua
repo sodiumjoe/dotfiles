@@ -35,6 +35,7 @@ function M.setup(deps)
     if controller then return controller end
     deps = deps or {}
     require("sodium.agency.screen").setup()
+    require("sodium.agency.focus").setup()
     local Registry = require("agentic.session_registry")
     local api = {
         annotations = deps.annotations or function() return require("sodium.annotations").annotations() end,

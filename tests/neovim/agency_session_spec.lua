@@ -290,3 +290,87 @@ describe("Agency permission notification", function()
         assert.are.same({ "needs permission" }, calls)
     end)
 end)
+describe("Agency focus reports", function()
+    local f, focus, saved
+    before_each(function()
+        saved = { tmux = vim.env.TMUX, pane = vim.env.TMUX_PANE, system = vim.system }
+        vim.env.TMUX, vim.env.TMUX_PANE = nil, nil
+        f = require("fixtures.agency_native").new()
+        f.client.agent_capabilities._meta = { agency = { focus = true } }
+        focus = require("sodium.agency.focus")
+    end)
+    after_each(function()
+        f.close()
+        vim.env.TMUX, vim.env.TMUX_PANE, vim.system = saved.tmux, saved.pane, saved.system
+    end)
+    local function reports()
+        local found = {}
+        for _, frame in ipairs(f.frames) do
+            if frame.method == "agency/focus" then found[#found + 1] = frame.params end
+        end
+        return found
+    end
+    local function last() return reports()[#reports()] end
+    local function stub_tmux(stdout)
+        local called = false
+        vim.env.TMUX, vim.env.TMUX_PANE = "/tmp/tmux-test/default,1,0", "%1"
+        vim.system = function(cmd, _, on_exit)
+            if vim.deep_equal(cmd, { "tmux", "display", "-p", "-t", "%1", "#{session_attached}" }) then
+                called = true
+                vim.schedule(function() on_exit({ code = 0, stdout = stdout, stderr = "" }) end)
+            end
+            return {}
+        end
+        return function() return called end
+    end
+    it("a shown session is reported focused after FocusGained and unfocused after FocusLost", function()
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        assert.are.same({ sessionIds = { f.manager.session_id } }, last())
+        vim.api.nvim_exec_autocmds("FocusLost", {})
+        vim.wait(400)
+        assert.are.same({ sessionIds = {} }, last())
+    end)
+    it("a quick FocusLost then FocusGained sends no unfocused report", function()
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        local first = #reports()
+        assert.are.same({ sessionIds = { f.manager.session_id } }, reports()[first])
+        vim.api.nvim_exec_autocmds("FocusLost", {})
+        vim.wait(50)
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        vim.wait(400)
+        for i = first + 1, #reports() do
+            assert.are_not.same({}, reports()[i].sessionIds)
+        end
+    end)
+    it("an editor in an attached tmux session reports its shown session as soon as it gains focus", function()
+        local called = stub_tmux("1\n")
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        vim.wait(200)
+        assert.is_true(called())
+        assert.are.same({ sessionIds = { f.manager.session_id } }, last())
+    end)
+    it("an editor in a detached tmux session reports no focused session", function()
+        local called = stub_tmux("0\n")
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        vim.wait(200)
+        focus.report()
+        assert.is_true(called())
+        for _, params in ipairs(reports()) do
+            assert.are.same({}, params.sessionIds)
+        end
+    end)
+    it("a second setup replaces the first timer", function()
+        focus.setup()
+        local first = _G.AgencyFocusTimer
+        focus.setup()
+        assert.is_true(first:is_closing())
+        assert.are_not.equal(first, _G.AgencyFocusTimer)
+        assert.is_true(_G.AgencyFocusTimer:is_active())
+    end)
+    it("a Handler without the focus capability gets no focus frames", function()
+        f.client.agent_capabilities._meta = nil
+        vim.api.nvim_exec_autocmds("FocusGained", {})
+        vim.wait(50)
+        assert.are.same({}, reports())
+    end)
+end)
