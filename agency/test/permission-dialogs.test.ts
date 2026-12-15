@@ -4,7 +4,7 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { readDialogSetting, writeDialogSetting } from "../src/hosts/dialog-setting.js"
-import { permissionKey, type PermissionOffer, type PermissionRef } from "../src/agent/permission-types.js"
+import { permissionKey, type PermissionOffer, type PermissionReceipt, type PermissionRef } from "../src/agent/permission-types.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import type { DrawnLink } from "../src/delegation/coordinator.js"
 import type { AttentionHost } from "../src/hosts/attention.js"
@@ -44,6 +44,7 @@ function harness() {
     hosts: [{ hostId: devbox, label: "agency-pool-2", agents: [] }] as AttentionHost[],
     replies: new Map<string, PermissionOffer[] | "unavailable" | "offline">(),
     drawn: new Map<string, DrawnLink[]>(),
+    receipts: new Map<string, PermissionReceipt[]>(),
     showFails: 0,
     logFails: false,
     decideResult: (_ref: PermissionRef, _optionId: string): Promise<unknown> => Promise.resolve({ state: "permission", receipt: { state: "applied" } }),
@@ -54,7 +55,7 @@ function harness() {
     rows: () => state.hosts,
     approvals: async (): Promise<Approvals> => {
       fetches++
-      const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : reply === "offline" ? { hostId, state: "unavailable", code: "OFFLINE", message: "host is offline" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: [] } })
+      const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : reply === "offline" ? { hostId, state: "unavailable", code: "OFFLINE", message: "host is offline" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: state.receipts.get(hostId) ?? [] } })
       return { state: "permissions", hosts, pending: hosts.flatMap(host => host.state === "available" ? host.value.pending : []) }
     },
     decide: (ref, optionId) => { decides.push([permissionKey(ref), optionId]); return state.decideResult(ref, optionId) },
@@ -317,7 +318,7 @@ test("a dialog failure falls back to a notification and the queue moves on", asy
   await h.tick()
   h.shows[0]!.fail(new Error("osascript failed: boom")); await flush()
   assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
-  assert.deepEqual(h.logs.map(event => event.type), ["permission_dialog_failed"])
+  assert.deepEqual(h.logs.map(event => event.type), ["permission_dialog_shown", "permission_dialog_failed"])
   await h.tick()
   assert.equal(h.shows.length, 2)
   assert.equal(h.shows[1]!.content.title, "Agency · Fix tests on agency-pool-2")
@@ -334,7 +335,7 @@ test("a log that throws on a dialog failure leaves no unhandled rejection", asyn
   h.shows[0]!.fail(new Error("osascript failed: boom")); await flush(); await flush()
   assert.deepEqual(unhandled, [])
   assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
-  assert.deepEqual(h.logs, [{ type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "osascript failed: boom" }])
+  assert.deepEqual(h.logs, [{ type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 }, { type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "osascript failed: boom" }])
 })
 
 test("a show that throws for one request lets the next request's dialog show", async () => {
@@ -354,6 +355,7 @@ test("close() closes the open dialog and later ticks show nothing", async () => 
   await h.tick()
   h.controller.close()
   assert.equal(h.shows[0]!.closed, 1)
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_closed", hostId: devbox, agentId: X, reason: "shutdown" })
   h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
   assert.equal(await h.tick(), false)
   h.controller.changed(devbox); await flush()
@@ -384,6 +386,68 @@ test("turning dialogs off closes the open dialog", async () => {
   assert.equal(h.shows[0]!.closed, 1)
   await h.settle(h.shows[0]!, 1)
   assert.deepEqual(h.decides, [])
+  assert.deepEqual(h.logs.map(event => [event.type, event.reason]), [["permission_dialog_shown", undefined], ["permission_dialog_closed", "disabled"]])
+})
+
+test("an answered dialog logs when it was shown and what was chosen, without the request text", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  h.state.clock = 1000
+  await h.tick()
+  h.state.clock = 1400
+  await h.settle(h.shows[0]!, 2)
+  assert.deepEqual(h.logs, [
+    { type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 },
+    { type: "permission_dialog_answered", hostId: devbox, agentId: X, optionId: "exit-plan-clear-auto", ms: 400 },
+  ])
+  assert.equal(JSON.stringify(h.logs).includes("ls"), false)
+})
+
+test("Escape logs a dismissal with its time", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.state.clock = 250
+  await h.settle(h.shows[0]!, null)
+  assert.deepEqual(h.logs, [
+    { type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 },
+    { type: "permission_dialog_dismissed", hostId: devbox, agentId: X, ms: 250 },
+  ])
+})
+
+test("a dialog closed because its session became focused logs the reason", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.agents(devbox, row(X, 1, 1))
+  await h.tick()
+  assert.equal(h.shows[0]!.closed, 1)
+  await h.settle(h.shows[0]!, null)
+  assert.deepEqual(h.logs, [
+    { type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 },
+    { type: "permission_dialog_closed", hostId: devbox, agentId: X, reason: "focused" },
+  ])
+})
+
+test("a dialog whose request disappears logs gone, or answered_elsewhere when a receipt shows it was decided", async () => {
+  const h = harness(), first = offer(devbox, X, 1), second = offer(devbox, X, 2)
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [first])
+  await h.tick()
+  h.reply(devbox, [])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[0]!.closed, 1)
+  h.reply(devbox, [second])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows.length, 2)
+  h.reply(devbox, []); h.state.receipts.set(devbox, [{ commandId: permission(9), ref: second.ref, optionId: "reject", digest: "d", state: "applied" }])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[1]!.closed, 1)
+  assert.deepEqual(h.logs, [
+    { type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 },
+    { type: "permission_dialog_closed", hostId: devbox, agentId: X, reason: "gone" },
+    { type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 },
+    { type: "permission_dialog_closed", hostId: devbox, agentId: X, reason: "answered_elsewhere" },
+  ])
 })
 
 test("the dialog setting defaults off and round-trips", async t => {

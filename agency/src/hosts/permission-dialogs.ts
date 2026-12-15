@@ -28,7 +28,7 @@ type Agent = { host: AttentionHost; row: RosterRow }
 type Item = { key: string; offer: PermissionOffer }
 type Queued = Item & { agent: Agent; link: DrawnLink | undefined }
 type View = { agents: Map<string, Agent>; focused(key: string): boolean; at: number }
-type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: string; handle: DialogHandle; own: boolean }
+type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: string; handle: DialogHandle; own: boolean; at: number }
 
 const agentKey = (hostId: string, agentId: string): string => hostId + ":" + agentId
 const cut = (value: string, limit: number): string => { const chars = [...value]; return chars.length > limit ? chars.slice(0, limit).join("") : value }
@@ -38,7 +38,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   const now = input.now ?? Date.now
   const dismissed = new Set<string>(), failed = new Set<string>(), notified = new Set<string>(), decided = new Set<string>(), waited = new Set<string>()
   const firstSeen = new Map<string, number>(), behind = new Map<string, number>()
-  let cache = new Map<string, Item[]>(), held = new Set<string>(), open: Open | null = null, closedAt = -Infinity
+  let cache = new Map<string, Item[]>(), answered = new Set<string>(), held = new Set<string>(), open: Open | null = null, closedAt = -Infinity
   let dirty = true, signature = "", stopped = false, again = false, running: Promise<boolean> | null = null
   const announce = (message: string) => { try { input.notify("Agency", message) } catch {} }
   const excluded = (key: string) => dismissed.has(key) || failed.has(key) || notified.has(key) || decided.has(key)
@@ -53,13 +53,18 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (open !== entry) return
     open = null; closedAt = now(); dirty = true
   }
-  function shut() {
+  function note(ref: PermissionRef, type: string, fields: Record<string, unknown>) {
+    try { input.log?.({ type, hostId: ref.hostId, agentId: ref.target.agentId, ...fields }) } catch {}
+  }
+  function shut(reason: string) {
     const entry = open
     if (!entry) return
-    entry.own = true; release(entry); entry.handle.close()
+    entry.own = true; release(entry)
+    note(entry.ref, "permission_dialog_closed", { reason })
+    entry.handle.close()
   }
   function record(ref: PermissionRef, error: unknown) {
-    try { input.log?.({ type: "permission_dialog_failed", hostId: ref.hostId, agentId: ref.target.agentId, message: error instanceof Error ? error.message : String(error) }) } catch {}
+    note(ref, "permission_dialog_failed", { message: error instanceof Error ? error.message : String(error) })
   }
   function failure(key: string, ref: PermissionRef, name: string, error: unknown) {
     failed.add(key)
@@ -73,6 +78,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     const next = new Map<string, Item[]>(), at = now()
     for (const host of reply.hosts) next.set(host.hostId, host.state === "available" ? host.value.pending.map(offer => ({ key: permissionKey(offer.ref), offer })) : host.code === "UNAVAILABLE" ? cache.get(host.hostId) ?? [] : [])
     cache = next
+    answered = new Set(reply.hosts.flatMap(host => host.state === "available" ? host.value.receipts.filter(receipt => receipt.state !== "stale").map(receipt => permissionKey(receipt.ref)) : []))
     const pending = new Set([...cache.values()].flat().map(item => item.key))
     for (const key of pending) if (!firstSeen.has(key)) firstSeen.set(key, at)
     for (const set of [dismissed, failed, notified, decided, waited]) for (const key of set) if (!pending.has(key)) set.delete(key)
@@ -89,6 +95,11 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     }
     return result.sort((a, b) => firstSeen.get(a.key)! - firstSeen.get(b.key)! || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
   }
+  function reason(entry: Open, v: View): string {
+    if (![...cache.values()].some(items => items.some(item => item.key === entry.key))) return answered.has(entry.key) ? "answered_elsewhere" : "gone"
+    const focused = v.focused(agentKey(entry.ref.hostId, entry.ref.target.agentId)) || input.drawnIn(entry.ref).some(({ parent }) => v.focused(agentKey(parent.hostId, parent.agentId)))
+    return focused ? "focused" : "gone"
+  }
   function content(item: Queued, options: JsonObject[], v: View): DialogContent {
     const { row, host } = item.agent, offer = item.offer, link = item.link
     const child = link?.kind === "child", own = row.title ?? (child ? "" : "Agent ") + row.agentId.slice(0, 8)
@@ -101,10 +112,12 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   function choose(entry: Open, choice: number | null) {
     if (entry.own) return
     release(entry)
-    if (choice === null) { dismissed.add(entry.key); return }
+    const ms = now() - entry.at
+    if (choice === null) { dismissed.add(entry.key); note(entry.ref, "permission_dialog_dismissed", { ms }); return }
     const option = entry.options[choice - 1]
     if (!option) return failure(entry.key, entry.ref, entry.label, new Error("the dialog returned button " + choice))
     decided.add(entry.key)
+    note(entry.ref, "permission_dialog_answered", { optionId: String(option.optionId), ms })
     Promise.resolve().then(() => input.decide(entry.ref, String(option.optionId))).then(reply => {
       const state = (reply as { receipt?: { state?: unknown } } | null)?.receipt?.state
       if (state === "uncertain" || state === "claimed") announce(UNKNOWN)
@@ -119,15 +132,16 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     const focused = new Set([...v.agents.keys()].filter(key => v.focused(key)))
     let handle: DialogHandle
     try { handle = input.show(content(item, options, v)) } catch (error) { return failure(item.key, item.offer.ref, name, error) }
-    const entry: Open = { key: item.key, ref: item.offer.ref, options, label: name, handle, own: false }
+    const entry: Open = { key: item.key, ref: item.offer.ref, options, label: name, handle, own: false, at: now() }
     open = entry; held = focused
+    note(entry.ref, "permission_dialog_shown", { options: options.length })
     handle.result.then(choice => choose(entry, choice), error => { if (entry.own) return; release(entry); failure(entry.key, entry.ref, entry.label, error) }).catch(error => record(entry.ref, error))
   }
 
   async function run(): Promise<boolean> {
     const enabled = await input.enabled()
     if (stopped) return enabled
-    if (!enabled) { shut(); return false }
+    if (!enabled) { shut("disabled"); return false }
     let v = view()
     const candidates = [...v.agents].filter(([, agent]) => (agent.row.live?.pendingApprovals ?? 0) > 0)
     const next = candidates.map(([key, { row }]) => key + ":" + row.live!.providerGeneration + ":" + row.live!.pendingApprovals).sort().join("\n")
@@ -135,7 +149,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (dirty && candidates.some(([key]) => !v.focused(key))) { await fetch(); if (stopped) return enabled; v = view() }
     const items = queue(v)
     const shown = open
-    if (shown && !items.some(item => item.key === shown.key)) shut()
+    if (shown && !items.some(item => item.key === shown.key)) shut(reason(shown, v))
     for (const item of items) {
       if (open) break
       try { present(item, v) } catch (error) { failure(item.key, item.offer.ref, label(item.agent), error) }
@@ -163,6 +177,6 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   return {
     tick,
     changed() { dirty = true; void tick().catch(() => {}) },
-    close() { stopped = true; shut() },
+    close() { stopped = true; shut("shutdown") },
   }
 }
