@@ -6,31 +6,34 @@ export type DialogHandle = { result: Promise<number | null>; close(): void }
 
 export const DIALOG_SCRIPT = `ObjC.import("Foundation")
 ObjC.import("AppKit")
-const MARGIN = 20, GAP = 8, WIDTH = 480, ROW = 28, MAX_BODY = 300, ABORT = 100
+const MARGIN = 20, GAP = 8, WIDTH = 480, MIN_BUTTON = 80, MAX_BODY = 300, ABORT = 100
+const MODIFIERS = Number($.NSEventModifierFlagCommand) | Number($.NSEventModifierFlagControl) | Number($.NSEventModifierFlagOption)
 let count = 0
 let target = null
 function stop(code) {
   $.NSApplication.sharedApplication.stopModalWithCode(code)
+}
+function choice(event) {
+  if (Number(event.type) !== Number($.NSEventTypeKeyDown) || (Number(event.modifierFlags) & MODIFIERS) !== 0) return 0
+  const key = event.charactersIgnoringModifiers.js, code = Number(event.keyCode)
+  if (code === 53 || key === "\\u001b") return ABORT
+  if (code === 36 || code === 76) return 1
+  const number = /^[1-9]$/.test(key) ? Number(key) : 0
+  return number <= count ? number : 0
 }
 ObjC.registerSubclass({ name: "AgencyDialogTarget", superclass: "NSObject", methods: {
   "choose:": { types: ["void", ["id"]], implementation: function (sender) {
     stop(Number(sender.tag))
   } },
 } })
-ObjC.registerSubclass({ name: "AgencyDialogKeys", superclass: "NSView", methods: {
-  "acceptsFirstResponder": { types: ["bool", []], implementation: function () {
-    return true
-  } },
-  "performKeyEquivalent:": { types: ["bool", ["id"]], implementation: function (event) {
-    const key = event.charactersIgnoringModifiers.js
-    if (key === "\\u001b") {
-      stop(ABORT)
-      return true
+ObjC.registerSubclass({ name: "AgencyDialogPanel", superclass: "NSPanel", methods: {
+  "sendEvent:": { types: ["void", ["id"]], implementation: function (event) {
+    const code = choice(event)
+    if (code) {
+      stop(code)
+      return
     }
-    const number = /^[1-9]$/.test(key) ? Number(key) : 0
-    if (number < 1 || number > count) return false
-    stop(number)
-    return true
+    ObjC.super(this).sendEvent(event)
   } },
 } })
 function bodyView(text) {
@@ -50,13 +53,29 @@ function bodyView(text) {
   view.sizeToFit
   return view
 }
+function buttonView(title, index) {
+  const button = $.NSButton.alloc.initWithFrame($.NSMakeRect(0, 0, MIN_BUTTON, 24))
+  button.setButtonType(Number($.NSButtonTypeMomentaryPushIn))
+  button.bezelStyle = Number($.NSBezelStyleRounded)
+  button.lineBreakMode = Number($.NSLineBreakByTruncatingMiddle)
+  button.title = title
+  button.tag = index + 1
+  button.target = target
+  button.action = "choose:"
+  if (index === 0) button.keyEquivalent = "\\r"
+  button.sizeToFit
+  const size = button.frame.size
+  button.setFrameSize($.NSMakeSize(Math.min(Math.max(Math.ceil(size.width), MIN_BUTTON), WIDTH), Math.ceil(size.height)))
+  return button
+}
 function build(content) {
   count = content.buttons.length
   target = $.AgencyDialogTarget.alloc.init
   const text = bodyView(content.body)
+  const buttons = content.buttons.map(buttonView)
   const full = Math.ceil(text.frame.size.height)
   const bodyHeight = Math.min(full, MAX_BODY)
-  const rows = count * ROW + (count - 1) * GAP
+  const rows = buttons.reduce((total, button) => total + Number(button.frame.size.height), 0) + (count - 1) * GAP
   const width = WIDTH + 2 * MARGIN, height = MARGIN + bodyHeight + GAP + rows + MARGIN, top = MARGIN + rows + GAP
   const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height))
   if (full > MAX_BODY) {
@@ -75,21 +94,14 @@ function build(content) {
     text.setFrameOrigin($.NSMakePoint(MARGIN, top))
     view.addSubview(text)
   }
-  content.buttons.forEach((title, index) => {
-    const button = $.NSButton.alloc.initWithFrame($.NSMakeRect(MARGIN, MARGIN + (count - 1 - index) * (ROW + GAP), WIDTH, ROW))
-    button.setButtonType(Number($.NSButtonTypeMomentaryPushIn))
-    button.bezelStyle = Number($.NSBezelStyleRounded)
-    button.title = title
-    button.alignment = Number($.NSTextAlignmentLeft)
-    button.tag = index + 1
-    button.target = target
-    button.action = "choose:"
-    if (index === 0) button.keyEquivalent = "\\r"
+  let y = top - GAP
+  buttons.forEach(button => {
+    y -= Number(button.frame.size.height)
+    button.setFrameOrigin($.NSMakePoint(MARGIN, y))
     view.addSubview(button)
+    y -= GAP
   })
-  const keys = $.AgencyDialogKeys.alloc.initWithFrame($.NSMakeRect(0, 0, 1, 1))
-  view.addSubview(keys)
-  return { view, keys, width, height }
+  return { view, width, height }
 }
 function run() {
   const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
@@ -98,16 +110,14 @@ function run() {
   const app = $.NSApplication.sharedApplication
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
   const built = build(content)
-  const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, built.width, built.height), Number($.NSWindowStyleMaskTitled), Number($.NSBackingStoreBuffered), false)
+  const panel = $.AgencyDialogPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, built.width, built.height), Number($.NSWindowStyleMaskTitled), Number($.NSBackingStoreBuffered), false)
   panel.title = content.title
   panel.level = Number($.NSFloatingWindowLevel)
   panel.hidesOnDeactivate = false
   panel.contentView = built.view
-  panel.initialFirstResponder = built.keys
   panel.center
   app.activateIgnoringOtherApps(true)
   panel.makeKeyAndOrderFront(null)
-  panel.makeFirstResponder(built.keys)
   const response = Number(app.runModalForWindow(panel))
   panel.orderOut(null)
   if (response === ABORT) return ""
