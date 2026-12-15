@@ -47,6 +47,28 @@ test("a failed osascript rejects the result and close kills the process", async 
   assert.equal(await closed.result, null)
 })
 
+test("a failed osascript reports its exit code, signal and stderr but not the command line", async () => {
+  const { calls, spawn } = fakeSpawn()
+  const message = "Command failed: /usr/bin/osascript -l JavaScript -e " + DIALOG_SCRIPT + " {\"title\":\"secret title\"}"
+  const silent = showDialog(content, spawn)
+  calls[0]!.callback(Object.assign(new Error(message), { code: 1, signal: null }), "", "")
+  await assert.rejects(silent.result, (error: Error) => {
+    assert.match(error.message, /exit 1/)
+    assert.equal(error.message.includes("secret title"), false)
+    assert.equal(error.message.includes("Command failed"), false)
+    return true
+  })
+  const killed = showDialog(content, spawn)
+  calls[1]!.callback(Object.assign(new Error(message), { code: null, signal: "SIGTERM", killed: true }), "", "boom")
+  await assert.rejects(killed.result, (error: Error) => {
+    assert.match(error.message, /SIGTERM/)
+    assert.match(error.message, /killed/)
+    assert.match(error.message, /boom/)
+    assert.equal(error.message.includes("Command failed"), false)
+    return true
+  })
+})
+
 test("output outside the button range rejects", async () => {
   const { calls, spawn } = fakeSpawn()
   const handle = showDialog(content, spawn)

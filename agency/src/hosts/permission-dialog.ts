@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process"
+import { execFile, type ExecFileException } from "node:child_process"
 
 export type DialogContent = { title: string; body: string; buttons: string[] }
 export type DialogHandle = { result: Promise<number | null>; close(): void }
@@ -38,13 +38,18 @@ function run(argv) {
   return String(response - $.NSAlertFirstButtonReturn + 1)
 }`
 
+function failureMessage(error: ExecFileException, stderr: unknown): string {
+  const detail = String(stderr ?? "").trim().slice(0, 500)
+  return "osascript failed: exit " + (error.code ?? "none") + ", signal " + (error.signal ?? "none") + ", killed " + (error.killed ? "yes" : "no") + ", stderr: " + (detail || "none")
+}
+
 export function showDialog(content: DialogContent, spawn: typeof execFile = execFile): DialogHandle {
   let closed = false
   let child: { kill(signal?: NodeJS.Signals): boolean } | undefined
   const result = new Promise<number | null>((resolve, reject) => {
     child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", DIALOG_SCRIPT, JSON.stringify(content)], (error, stdout, stderr) => {
       if (closed) return resolve(null)
-      if (error) return reject(new Error("osascript failed: " + (String(stderr).trim() || error.message)))
+      if (error) return reject(new Error(failureMessage(error, stderr)))
       const text = String(stdout).trim()
       if (text === "") return resolve(null)
       const number = /^\d+$/.test(text) ? Number(text) : 0
