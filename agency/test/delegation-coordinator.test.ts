@@ -4,6 +4,7 @@ import test from "node:test"
 import { until } from "./control-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import { acceptUpward, createCoordinator, parentActivity, parseDelegateRequest, type DelegateRequest } from "../src/delegation/coordinator.js"
+import { permissionKey } from "../src/agent/permission-types.js"
 import { UnreadyBox, type Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
 import { parseOfferSet, type ChildOffer, type OfferSet } from "../src/delegation/offers.js"
@@ -1476,4 +1477,19 @@ test("a sender with only message offers is resent on a host change and withdrawn
   await pause(30)
   assert.equal(pushes(sent).length, 3)
   await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(own, receiver, 138), optionId: "allow" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
+})
+
+test("drawnIn names a child's parent", async () => {
+  const { coordinator, sent } = world([host(devbox, "climate"), host(boxId(1), "climate-agency-0001")])
+  const started = await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.deepEqual(coordinator.drawnIn(permissionRef(boxId(1), String(started.childId), 1)), [parentA])
+})
+
+test("drawnIn names a message sender for its receiver's request, and nothing for an unrelated agent", () => {
+  const ref = permissionRef(boxId(1), agent(70), 1)
+  const item = { key: permissionKey(ref), hostId: boxId(1), messageId: agent(71), offer: { ...offer(boxId(1), agent(70), 1), childId: agent(70), box: "b", messageId: agent(71) } }
+  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => [], request: async () => ({}), messages: { senders: () => [parentA], items: sender => sender.agentId === parentA.agentId ? [item] : [], capable: () => true, empty: () => null } })
+  assert.deepEqual(coordinator.drawnIn(ref), [parentA])
+  assert.deepEqual(coordinator.drawnIn(permissionRef(boxId(1), agent(72), 1)), [])
 })
