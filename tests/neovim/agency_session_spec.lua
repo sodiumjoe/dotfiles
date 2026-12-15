@@ -248,3 +248,45 @@ describe("Agency session start and release", function()
         assert.are.equal(1, #announced)
     end)
 end)
+
+describe("Agency permission notification", function()
+    local f, adapter, calls, original
+    before_each(function()
+        f = require("fixtures.agency_native").new()
+        adapter = require("sodium.agency")
+        calls, original = {}, adapter.notify_agent
+        adapter.notify_agent = function(reason) calls[#calls + 1] = reason end
+    end)
+    after_each(function()
+        adapter.notify_agent = original
+        f.close()
+    end)
+    local function ask()
+        local before = #f.frames
+        adapter.notify_permission(f.manager.session_id)
+        f.flush()
+        local frame
+        for i = before + 1, #f.frames do
+            if f.frames[i].method == "agency/permission_dialogs" then frame = f.frames[i] end
+        end
+        assert.is_not_nil(frame)
+        return frame
+    end
+    it("skips the permission notification when the Handler shows dialogs", function()
+        f.client:_handle_message({ id = ask().id, result = { enabled = true } })
+        f.flush()
+        assert.are.same({}, calls)
+    end)
+    it("still notifies when dialogs are off or the Handler is older", function()
+        f.client:_handle_message({ id = ask().id, result = { enabled = false } })
+        f.flush()
+        assert.are.same({ "needs permission" }, calls)
+        f.client:_handle_message({ id = ask().id, error = { code = -32601, message = "Method not found" } })
+        f.flush()
+        assert.are.same({ "needs permission", "needs permission" }, calls)
+    end)
+    it("notifies when no session matches", function()
+        adapter.notify_permission("unknown")
+        assert.are.same({ "needs permission" }, calls)
+    end)
+end)
