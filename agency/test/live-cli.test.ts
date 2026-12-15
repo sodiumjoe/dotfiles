@@ -97,6 +97,26 @@ test("permissions decide is refused inside an Agency agent", async t => {
   assert.deepEqual(starts, [])
 })
 
+test("agy permissions dialogs on, then agy permissions dialogs, reports enabled", async t => {
+  withoutAgentId(t)
+  const f = await liveHandlerFixture(t), run = cli(f, async () => { throw new Error("the Handler must not be contacted") }), supported = process.platform === "darwin"
+  const on = await run(["permissions", "dialogs", "on"])
+  if (!supported) {
+    assert.deepEqual([on.code, on.reply.error.code, on.reply.error.message], [64, "INVALID", "permission dialogs need macOS"])
+    return
+  }
+  assert.deepEqual([on.code, on.reply.result], [0, { state: "permission-dialogs", enabled: true, supported }])
+  const read = await run(["permissions", "dialogs"])
+  assert.deepEqual([read.code, read.reply.result], [0, { state: "permission-dialogs", enabled: true, supported }])
+  assert.deepEqual((await run(["permissions", "dialogs", "off"])).reply.result, { state: "permission-dialogs", enabled: false, supported })
+})
+
+test("agy permissions dialogs on is refused inside an Agency agent", async t => {
+  withoutAgentId(t, randomUUID())
+  const f = await liveHandlerFixture(t), result = await cli(f, async () => { throw new Error("the Handler must not be contacted") })(["permissions", "dialogs", "on"])
+  assert.deepEqual([result.code, result.reply.error.code, result.reply.error.message], [64, "INVALID", "agy permissions dialogs cannot run inside an Agency agent"])
+})
+
 function withoutAgentId(t: test.TestContext, value?: string): void {
   const saved = process.env.AGENCY_AGENT_ID
   if (value === undefined) delete process.env.AGENCY_AGENT_ID; else process.env.AGENCY_AGENT_ID = value

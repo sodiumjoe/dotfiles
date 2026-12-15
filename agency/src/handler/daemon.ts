@@ -5,7 +5,10 @@ import { createHostInventory } from "../hosts/inventory.js"
 import { createHostRouter, registerHostRouter, type HostRouter } from "../hosts/router.js"
 import { createRemoteRosters } from "../hosts/remote-rosters.js"
 import { createRemoteListing, runPayListing } from "../hosts/remote-listing.js"
-import { createAttentionNotifier } from "../hosts/attention.js"
+import { createAttentionNotifier, type AttentionHost } from "../hosts/attention.js"
+import { readDialogSetting } from "../hosts/dialog-setting.js"
+import type { DialogContent, DialogHandle } from "../hosts/permission-dialog.js"
+import { createDialogController, type DialogController } from "../hosts/permission-dialogs.js"
 import { createRemoteRequests } from "../hosts/remote-requests.js"
 import { connectBridge } from "../bridge/ssh.js"
 import { bridgeError } from "../bridge/protocol.js"
@@ -80,6 +83,7 @@ export type HandlerOptions = {
   entryDriver?: RuntimeEntryDriver
   distDigest?: string | null
   attentionNotify?: (title: string, message: string) => void
+  permissionDialog?: (content: DialogContent) => DialogHandle
   delegationRoots?: string[]
   ownershipCheckMs?: number
 }
@@ -143,6 +147,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   let coordinatorTimer: NodeJS.Timeout | undefined
   let ownershipTimer: NodeJS.Timeout | undefined, superseded = false
   let coordinator: Coordinator | undefined
+  let controller: DialogController | undefined
   let delegateEntry: ReturnType<typeof createDelegateEntry> | undefined
   let naming: Naming | undefined
   let watchingTable = false
@@ -159,6 +164,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     const attempts = [
       () => remotes?.close(),
       () => { if (attentionTimer) clearInterval(attentionTimer) },
+      () => controller?.close(),
       () => { if (ownershipTimer) clearInterval(ownershipTimer) },
       () => { if (coordinatorTimer) clearInterval(coordinatorTimer); watchingTable = false },
       () => router?.close(),
@@ -350,7 +356,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
         await inventory.forget(hostId); hosts.forget(hostId); await laptopNames?.forgotten()
       },
       log: event => events.append(event),
-      onChange: hostId => { coordinator?.changed(hostId); laptopNames?.changed(hostId); whileHub(() => { mover?.changed(hostId); void messageOffers?.read(hostId) }) },
+      onChange: hostId => { coordinator?.changed(hostId); controller?.changed(hostId); laptopNames?.changed(hostId); whileHub(() => { mover?.changed(hostId); void messageOffers?.read(hostId) }) },
     })
     const remoteHosts = remotes
     const label = createHostLabel({ role: () => role.role(), store: names })
@@ -402,23 +408,26 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       let after: string | null = null
       while (watchingTable) {
         after = await tableCore.changed(after, 30000).catch(() => null)
-        if (watchingTable) { try { delegation.changed(options.paths.hostKey) } catch {} whileHub(() => { mover?.changed(options.paths.hostKey); void passing.read(options.paths.hostKey) }) }
+        if (watchingTable) { try { delegation.changed(options.paths.hostKey) } catch {} controller?.changed(options.paths.hostKey); whileHub(() => { mover?.changed(options.paths.hostKey); void passing.read(options.paths.hostKey) }) }
       }
     })()
+    const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
     if (options.attentionNotify) {
       const notifier = createAttentionNotifier({ notify: options.attentionNotify }), localCore = core
+      const attentionHosts = (): AttentionHost[] => [{ hostId: options.paths.hostKey, label: "this laptop", agents: localCore.liveRows() },
+        ...remoteHosts.hosts().map(host => ({ hostId: host.hostId, label: host.name ?? host.hostname.split(".")[0]!, agents: host.agents }))]
+      if (options.permissionDialog) controller = createDialogController({ rows: attentionHosts, approvals: () => remoteRequests.approvals(), decide: (ref, optionId) => remoteRequests.decide(ref, optionId), drawnIn: ref => coordinator?.drawnIn(ref) ?? [],
+        show: options.permissionDialog, notify: options.attentionNotify, enabled: () => readDialogSetting(options.paths.persistentRoot), log: event => events.append(event) })
+      const observe = (): void => { try { notifier.observe(attentionHosts()) } catch {} }
       attentionTimer = setInterval(() => {
-        try {
-          notifier.observe([{ hostId: options.paths.hostKey, label: "this laptop", agents: localCore.liveRows() },
-            ...remoteHosts.hosts().map(host => ({ hostId: host.hostId, label: host.name ?? host.hostname.split(".")[0]!, agents: host.agents }))])
-        } catch {}
+        if (!controller) return observe()
+        controller.tick().then(on => { if (!on) observe() }, observe)
       }, 2000)
       attentionTimer.unref()
     }
-    const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...(options.permissionDialog ? { dialogsEnabled: () => readDialogSetting(options.paths.persistentRoot) } : {}), ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }

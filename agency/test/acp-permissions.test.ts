@@ -117,7 +117,7 @@ test("focus survives a reattach and counts a session focused before it was bound
   await focusCount(a, sessionId, 1)
   await f.verifyZeroSurvivors()
 })
-test("the agency/permission_dialogs request answers false on a Handler without dialogs", { todo: true }, async t => {
+test("the agency/permission_dialogs request answers false on a Handler without dialogs", async t => {
   const f = await liveHandlerFixture(t), a = await f.connect()
   await a.request("initialize", { protocolVersion: 1 })
   assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: false })

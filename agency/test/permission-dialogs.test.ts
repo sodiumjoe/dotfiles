@@ -1,5 +1,9 @@
 import assert from "node:assert/strict"
 import test from "node:test"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { readDialogSetting, writeDialogSetting } from "../src/hosts/dialog-setting.js"
 import { permissionKey, type PermissionOffer, type PermissionRef } from "../src/agent/permission-types.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import type { ParentLink } from "../src/delegation/outbox.js"
@@ -313,4 +317,17 @@ test("turning dialogs off closes the open dialog", async () => {
   assert.equal(h.shows[0]!.closed, 1)
   await h.settle(h.shows[0]!, 1)
   assert.deepEqual(h.decides, [])
+})
+
+test("the dialog setting defaults off and round-trips", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "agy-dialogs-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal(await readDialogSetting(root), false)
+  await writeDialogSetting(root, true)
+  assert.equal(await readDialogSetting(root), true)
+  await writeDialogSetting(root, false)
+  assert.equal(await readDialogSetting(root), false)
+  await writeDialogSetting(root, true)
+  await writeFile(join(root, "permission-dialogs.json"), "garbage", { mode: 0o600 })
+  assert.equal(await readDialogSetting(root), false)
 })
