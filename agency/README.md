@@ -147,6 +147,18 @@ The Handler forwards each provider permission request and its offered option IDs
 
 Closing an editor or clearing its callbacks is not a user rejection. If every editor disconnects, the provider keeps waiting. A later attachment receives the still-pending request. Explicit cancel, stop, provider failure, or generation replacement withdraws obsolete requests. Stale, malformed, superseded, or unoffered decisions cannot affect a replacement generation. There is no Agency human-deliberation timeout or automatic approval.
 
+### Permission dialogs
+
+On the laptop the Handler can also show a native macOS dialog for a pending request, so a request is noticed while another app is in front. Dialogs are off by default and are turned on with `agy permissions dialogs on`; the setting is kept across restarts. They exist only on macOS, and the command is refused inside an Agency agent, for the same reason `agy permissions decide` is. The dialog is an `NSAlert` shown through `osascript`. It lists the options as numbered buttons, `1` to `9` choose them, Enter chooses the first, and Escape closes the dialog without answering. A request with more than nine options gets a notification instead of a dialog.
+
+A dialog is shown only for a request whose session is not focused in any editor. The Neovim editor reports this with `agency/focus`: a session counts as focused when its chat is shown in the current tab, Neovim itself has terminal focus, and, inside tmux, its client is the attached one. When the terminal loses focus the report waits 300 ms before changing, and a fresh Neovim starts unfocused. The state survives `:AgencyReload`, so a reload does not turn a focused session into one that needs a dialog. The Handler covers a child agent's requests and a message receiver's requests under the session that shows them, so reading the parent or sender in Neovim suppresses their dialogs, and their titles name the child or the message.
+
+Only one dialog is open at a time, and the oldest request is shown first. Answering a request anywhere else, including in Neovim, `:AgencyPermissions` or `agy permissions decide`, closes its dialog, and so does focusing its session. A change to unfocused is held for 1500 ms before a dialog opens, so a request that arrives just as focus moves away does not flash a dialog. Escape dismisses a request's dialog for good, and the request stays pending in Neovim. A request that waits 60 s behind an open dialog gets one notification. When an answer's outcome is unknown, for example after a lost bridge reply, the dialog says so and does not repeat it. A host that times out keeps its requests, while the requests of a host that is offline, outdated or still connecting are dropped and their dialogs closed.
+
+Every place that lists a request's options uses one order, set in `agency/src/hosts/option-order.ts` and `home/.config/nvim/lua/sodium/agency/permissions.lua`, so button `1` is the same choice in a dialog and in Neovim. Neovim's own notification for a pending request is skipped while the Handler shows dialogs.
+
+Two limits apply. If the laptop Handler crashes, its open dialog stays on screen and answering it does nothing. The dialog also takes keyboard focus, so a keypress meant for another app can answer it.
+
 ## Failure diagnostics
 
 Permission option names retain provider text without a field-length cap. Titles and option IDs retain their existing bounds. Invalid Unicode and control characters remain rejected, and the existing 1 MiB whole-record capacity applies to offers and snapshots.
@@ -182,6 +194,7 @@ agy transcript AGENT [--json]
 agy models [--json]
 agy permissions [--json]
 agy permissions decide --input-json JSON [--json]
+agy permissions dialogs [on|off] [--json]
 agy forget AGENT [--json]
 agy name AGENT NAME [--json]
 agy name AGENT --clear [--json]
@@ -297,7 +310,7 @@ agy shutdown [--stop-agents [--require-idle]] [--json]
 agy restart [--timeout SECONDS] [--json]
 ```
 
-`agy help --json` lists the exact commands and flags. `agy models` lists each backend's models, read once per Handler through the provider's own listing call and kept in memory. Native provider initialization validates the selected model and settings.
+`agy permissions dialogs` shows the macOS permission dialog setting, and `on` or `off` changes it. See Shared permissions, Permission dialogs. `agy help --json` lists the exact commands and flags. `agy models` lists each backend's models, read once per Handler through the provider's own listing call and kept in memory. Native provider initialization validates the selected model and settings.
 
 The pickers read the local agent list (`agency/roster`), a local agent's preview (`agency/excerpt`) and the model choices (`agency/backends`) over the cached Agentic ACP connection to the Handler, and the editor looks agents up and stops them (`agency/stop`) the same way, so none of these starts an `agy` process. Restoring a stopped agent from the editor loads its session, which restores it in the Handler; a failed restore shows in the chat. A cached display row does not authorize an action. Remote rows come from the laptop Handler's memory (`agency/remotes`). The laptop Handler keeps one bridge open per enrolled host and waits on that host's change doorbell (`live-wait`, answered as soon as the host's live agents change or after 8 seconds), then reads its live agents (`live-read`); it also re-reads each host once a minute. Opening the bridge starts the host's Handler if it is not running, so an `agy shutdown` on a devbox is undone within seconds while the laptop Handler runs. An unreachable host shows "Offline since HH:MM" and is retried from 5 seconds, doubling up to every 5 minutes; a devbox on an older build shows "Update this devbox". A Handler older than the editor answers the new request with an error that names it and asks for `:AgencyReload`.
 
@@ -367,7 +380,7 @@ The bridge protocol is `agency-bridge/2`, with hello, request, reply and cancell
 
 Remote work goes through the laptop Handler, not through CLI commands. The editor asks the laptop Handler over ACP: `agency/remotes` for each host's live agents, `agency/excerpt` with a `hostId` for a remote preview, `agency/approvals` for pending approvals on every host, `agency/decide` for a decision (routed by the permission's own host), and `agency/entry` to open a remote agent's editor. The laptop Handler sends these over the host's bridge: `live-read` and `live-wait` for agent lists, `live-request` for excerpts, approvals and decisions, and `entry-open` for entry. A host that is offline, still connecting, or on an older build fails these at once with its state ("host X is offline since HH:MM", "update this devbox"), and a failed transport says "host X is unreachable (CODE)"; a decision whose reply is lost shows "Outcome unknown", and repeating it cannot apply twice. The bridge to a host requires only `live-read` and `live-wait`, so a devbox one build behind still shows its agents.
 
-Each live agent's row also reports `pendingApprovals` (permission requests awaiting a decision) and `editors` (attached editors), and a change to either wakes the laptop's per-host wait. When an agent nobody has open needs approval, on any enrolled host or on the laptop, the laptop Handler shows a macOS notification naming the agent and host when its pending count rises (after a laptop Handler restart, once per agent still waiting); open `:AgencyPermissions` to answer it. A new approval that follows a decision within about two seconds is not announced separately. Agents open in Neovim notify through the editor's attention hook instead, including for turns another editor or `agy` started.
+Each live agent's row also reports `pendingApprovals` (permission requests awaiting a decision) and `editors` (attached editors), and a change to either wakes the laptop's per-host wait. When an agent nobody has open needs approval, on any enrolled host or on the laptop, the laptop Handler shows a macOS notification naming the agent and host when its pending count rises (after a laptop Handler restart, once per agent still waiting); open `:AgencyPermissions` to answer it. A new approval that follows a decision within about two seconds is not announced separately. Agents open in Neovim notify through the editor's attention hook instead, including for turns another editor or `agy` started. While permission dialogs are on, the laptop shows a dialog for a request instead of this notification, and Neovim's own notification for it is skipped.
 
 `agy internal-runtime-entry` is the devbox side of entry: it asks its own Handler's bridge for the entry and attaches to the tmux session.
 
