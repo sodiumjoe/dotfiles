@@ -69,6 +69,7 @@ export type LiveCore = {
   attachPermissions(target: AgentTuple, client: PermissionClient, current?: () => boolean): Promise<void>
   detachPermissions(connectionId: string, target?: AgentTuple): void
   messageEditors(agentId: string): number
+  focusEditors(connectionId: string, agentIds: string[]): void
   permissionDecision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   submitAcp(target: AgentTuple, request: AcpSubmissionRequest, beforeAccepted?: () => Promise<void>): Promise<SubmissionReceipt>
   delivering<T>(agentId: string, run: () => Promise<T>): Promise<T>
@@ -102,7 +103,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     if (!agent?.owner || agent.phase !== "ready" || agent.tuple.providerGeneration !== target.providerGeneration) throw new AgentError("STALE_ATTACHMENT")
     return agent.owner.respond(requestId, result)
   } })
-  table.useAttention(agent => ({ pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple), promptEditors: broker.promptAttached(agent.tuple) }))
+  table.useAttention(agent => ({ pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple), promptEditors: broker.promptAttached(agent.tuple), focusedEditors: broker.focusAttached(agent.tuple) }))
   permissions.subscribe(event => { if (event.kind === "receipt" && event.receipt.state === "applied") events?.append({ type: "permission_decided", agentId: event.receipt.ref.target.agentId, optionId: event.receipt.optionId }) })
   let frozen = false, closed = false, handingOff = false, handoff: { fromGeneration: string; agents: HandoffAgent[]; pending: Set<string>; failed: Map<string, RequestFailure> } | undefined
 
@@ -401,6 +402,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     detachEditor(connectionId, target, token) { for (const agent of table.all()) if (!target || agent.agentId === target.agentId && agent.tuple.providerGeneration === target.providerGeneration) agent.editor?.detach(connectionId, token) },
     async attachPermissions(target, client, current) { bound(target); if (current && !current()) throw new AgentError("STALE_ATTACHMENT"); broker.attach(target, client); table.touch() },
     detachPermissions: (connectionId, target) => { broker.detach(connectionId, target); table.touch() },
+    focusEditors(connectionId, agentIds) { broker.focus(connectionId, agentIds); table.touch() },
     messageEditors(agentId) { const agent = table.get(agentId); return agent?.phase === "ready" ? broker.messageAttached(agent.tuple) : 0 },
     permissionDecision: (connectionId, requestId, result) => broker.decision(connectionId, requestId, result),
     async submitAcp(target, request, beforeAccepted) { return bound(target).turns!.submitAcp(request, beforeAccepted) },

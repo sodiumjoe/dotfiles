@@ -4,6 +4,7 @@ import test from "node:test"
 import { until } from "./control-support.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import { acceptUpward, createCoordinator, parentActivity, parseDelegateRequest, type DelegateRequest } from "../src/delegation/coordinator.js"
+import { permissionKey } from "../src/agent/permission-types.js"
 import { UnreadyBox, type Pool } from "../src/delegation/pool.js"
 import type { ChildView } from "../src/delegation/box.js"
 import { parseOfferSet, type ChildOffer, type OfferSet } from "../src/delegation/offers.js"
@@ -27,7 +28,7 @@ const agent = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12,
 const parentA: ParentLink = { hostId: devbox, agentId: agent(1) }, parentB: ParentLink = { hostId: devbox, agentId: agent(2) }
 const host = (hostId: string, name: string | null, agents: RosterRow[] = []): RemoteHost => ({ hostId, hostname: (name ?? "box") + ".example", name, state: "online", since: null, handlerGeneration: null, agents, error: null })
 const row = (agentId: string, activity: "idle" | "working", editors = 0, lastActivityAt: string | null = null): RosterRow => ({ agentId, backendId: "codex-acp", cwd: "/w", createdAt: "2026-11-19T00:00:00.000Z", title: null, lastActivityAt,
-  live: { activity, handlerGeneration: agent(90), providerGeneration: agent(91), model: null, mode: null, pendingApprovals: 0, editors, promptEditors: 0 } })
+  live: { activity, handlerGeneration: agent(90), providerGeneration: agent(91), model: null, mode: null, pendingApprovals: 0, editors, promptEditors: 0, focusedEditors: 0 } })
 const entry = (text: string, delivered = false): OutboxEntry => ({ submissionId: randomUUID(), state: "answer", stopReason: "end_turn", failure: null, text, delivered, at: "2026-11-19T00:00:00.000Z" })
 const view = (childId: string, parent: ParentLink, entries: OutboxEntry[] = [], extra: Partial<ChildView> = {}): ChildView => ({ version: 1, childId, parent, depth: 1, ref: "master", createdAt: "2026-11-19T00:00:00.000Z", open: null, stopped: false, dropped: 0, entries, live: null, title: null, moved: false, ...extra })
 const permissionRef = (box: string, childId: string, n: number): PermissionRef => ({ hostId: box, target: { agentId: childId, handlerGeneration: agent(90), providerGeneration: agent(91) }, permissionId: agent(n), revision: 1 })
@@ -1476,4 +1477,19 @@ test("a sender with only message offers is resent on a host change and withdrawn
   await pause(30)
   assert.equal(pushes(sent).length, 3)
   await assert.rejects(coordinator.handle({ op: "decide", parent: parentA, ref: permissionRef(own, receiver, 138), optionId: "allow" }), (error: unknown) => error instanceof RequestError && error.code === "NOT_FOUND")
+})
+
+test("drawnIn names a child's parent", async () => {
+  const { coordinator, sent } = world([host(devbox, "climate"), host(boxId(1), "climate-agency-0001")])
+  const started = await coordinator.handle(start(parentA))
+  await until(async () => sent("child-start").length ? true : undefined)
+  assert.deepEqual(coordinator.drawnIn(permissionRef(boxId(1), String(started.childId), 1)), [parentA])
+})
+
+test("drawnIn names a message sender for its receiver's request, and nothing for an unrelated agent", () => {
+  const ref = permissionRef(boxId(1), agent(70), 1)
+  const item = { key: permissionKey(ref), hostId: boxId(1), messageId: agent(71), offer: { ...offer(boxId(1), agent(70), 1), childId: agent(70), box: "b", messageId: agent(71) } }
+  const coordinator = createCoordinator({ hostId: own, generation: agent(95), hosts: () => [], request: async () => ({}), messages: { senders: () => [parentA], items: sender => sender.agentId === parentA.agentId ? [item] : [], capable: () => true, empty: () => null } })
+  assert.deepEqual(coordinator.drawnIn(ref), [parentA])
+  assert.deepEqual(coordinator.drawnIn(permissionRef(boxId(1), agent(72), 1)), [])
 })

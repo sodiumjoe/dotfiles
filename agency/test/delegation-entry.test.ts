@@ -22,7 +22,7 @@ async function setup(t: { after(fn: () => Promise<void>): void }, options: { lap
   const outbox = createOutboxStore(join(root, "state"))
   if (options.depth !== undefined) await outbox.create({ childId: CALLER, parent: { hostId: "b".repeat(64), agentId: "22222222-2222-4222-8222-222222222222" }, depth: options.depth, ref: "main" })
   const calls: DelegateRequest[] = [], upward: unknown[] = []
-  const coordinator: Coordinator = { handle: async request => { calls.push(request); return { state: "coordinated" } }, changed: () => undefined, tick: () => undefined, poolStatus: () => null, offersChanged: () => undefined }
+  const coordinator: Coordinator = { handle: async request => { calls.push(request); return { state: "coordinated" } }, changed: () => undefined, tick: () => undefined, poolStatus: () => null, offersChanged: () => undefined, drawnIn: () => [] }
   const core = { liveAgents: () => [{ agentId: CALLER, phase: "ready" }] } as unknown as LiveCore
   const entry = createDelegateEntry({ core, outbox, hostId: HOST, isLaptop: () => options.laptop ?? true, coordinator, upward: async payload => { upward.push(payload); return { ok: true, result: { state: "forwarded" } } }, owners: () => options.owners ?? 0 })
   return { repo, outside, entry, calls, upward }
@@ -96,7 +96,7 @@ test("an explicit mode travels up with the start and an old laptop's refusal nam
   git(repo, "init", "-q"); git(repo, "remote", "add", "origin", "git@github.com:acme/repo.git")
   const upward: unknown[] = []
   let reply: unknown = refusal
-  const coordinator: Coordinator = { handle: async () => ({}), changed: () => undefined, tick: () => undefined, poolStatus: () => null, offersChanged: () => undefined }
+  const coordinator: Coordinator = { handle: async () => ({}), changed: () => undefined, tick: () => undefined, poolStatus: () => null, offersChanged: () => undefined, drawnIn: () => [] }
   const core = { liveAgents: () => [{ agentId: CALLER, phase: "ready" }] } as unknown as LiveCore
   const entry = createDelegateEntry({ core, outbox: createOutboxStore(join(root, "state")), hostId: HOST, isLaptop: () => false, coordinator, upward: async payload => { upward.push(payload); return reply }, owners: () => 1 })
   await assert.rejects(entry({ ...start(repo), mode: "acceptEdits" }), { code: "INVALID", message: "the laptop's Agency build does not accept a delegation mode" })

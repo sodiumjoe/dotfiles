@@ -556,8 +556,8 @@ return {
             notify_agent("is waiting for input")
         end
 
-        local function notify_agent_permission_request()
-            notify_agent("needs permission")
+        local function notify_agent_permission_request(payload)
+            require("sodium.agency").notify_permission(payload and payload.session_id)
         end
 
         local providers = {

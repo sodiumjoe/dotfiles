@@ -35,6 +35,7 @@ function M.setup(deps)
     if controller then return controller end
     deps = deps or {}
     require("sodium.agency.screen").setup()
+    require("sodium.agency.focus").setup()
     local Registry = require("agentic.session_registry")
     local api = {
         annotations = deps.annotations or function() return require("sodium.annotations").annotations() end,
@@ -434,5 +435,26 @@ function M.notify_agent(reason, always)
             NOTIFY_ALWAYS = always and "1" or nil,
         },
     })
+end
+function M.notify_permission(session_id)
+    local found
+    for _, manager in pairs(require("agentic.session_registry").sessions) do
+        if not manager._destroyed and manager.session_id == session_id then
+            found = manager
+            break
+        end
+    end
+    if not found or not found.agent then
+        return M.notify_agent("needs permission")
+    end
+    local ok = pcall(found.agent.request_with_timeout, found.agent, "agency/permission_dialogs", vim.empty_dict(), 2000,
+        function(result, err)
+            if err or type(result) ~= "table" or result.enabled ~= true then
+                M.notify_agent("needs permission")
+            end
+        end)
+    if not ok then
+        M.notify_agent("needs permission")
+    end
 end
 return M

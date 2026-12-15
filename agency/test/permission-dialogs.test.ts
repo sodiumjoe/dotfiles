@@ -1,0 +1,333 @@
+import assert from "node:assert/strict"
+import test from "node:test"
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { readDialogSetting, writeDialogSetting } from "../src/hosts/dialog-setting.js"
+import { permissionKey, type PermissionOffer, type PermissionRef } from "../src/agent/permission-types.js"
+import type { JsonObject } from "../src/agent/session-config.js"
+import type { ParentLink } from "../src/delegation/outbox.js"
+import type { AttentionHost } from "../src/hosts/attention.js"
+import type { DialogContent, DialogHandle } from "../src/hosts/permission-dialog.js"
+import { createDialogController } from "../src/hosts/permission-dialogs.js"
+import type { Approvals, ApprovalHost } from "../src/hosts/remote-requests.js"
+import { RequestError } from "../src/live/errors.js"
+import { parseRosterRow, type RosterRow } from "../src/live/roster.js"
+
+const laptop = "a".repeat(64), devbox = "b".repeat(64)
+const handlerGeneration = "00000000-0000-4000-8000-000000000001", providerGeneration = "00000000-0000-4000-8000-000000000002"
+const X = "10000000-0000-4000-8000-000000000000", Y = "20000000-0000-4000-8000-000000000000", Z = "30000000-0000-4000-8000-000000000000"
+const permission = (n: number) => "00000000-0000-4000-8000-" + String(n).padStart(12, "0")
+const planExit: JsonObject[] = [
+  { optionId: "exit-plan-clear-auto", name: "Yes, clear context and use auto mode", kind: "allow_always" },
+  { optionId: "exit-plan-bypass", name: "Yes, and bypass permissions", kind: "allow_always" },
+  { optionId: "exit-plan-default", name: "Yes, manually approve edits", kind: "allow_once" },
+  { optionId: "reject", name: "No, keep planning", kind: "reject_once" },
+]
+const titles: Record<string, string> = { [X]: "Investigate jest", [Y]: "Fix tests", [Z]: "Write docs" }
+
+function offer(hostId: string, agentId: string, n: number, options = planExit): PermissionOffer {
+  return { ref: { hostId, target: { agentId, handlerGeneration, providerGeneration }, permissionId: permission(n), revision: n }, title: "Bash", subject: { rawInput: { command: "ls" } }, options, originCwd: "/w", toolCallId: "tool-" + n }
+}
+function row(agentId: string, pendingApprovals: number, focusedEditors = 0): RosterRow {
+  return { agentId, backendId: "claude-agent-acp", cwd: "/w", createdAt: "2026-12-14T00:00:00.000Z", title: titles[agentId] ?? null, lastActivityAt: null,
+    live: { activity: "working", handlerGeneration, providerGeneration, model: null, mode: null, pendingApprovals, editors: 0, promptEditors: 0, focusedEditors } }
+}
+
+type Shown = { content: DialogContent; closed: number; settle(value: number | null): void; fail(error: Error): void }
+const flush = () => new Promise(resolve => setImmediate(resolve))
+
+function harness() {
+  const state = {
+    clock: 0,
+    enabled: true,
+    hosts: [{ hostId: devbox, label: "agency-pool-2", agents: [] }] as AttentionHost[],
+    replies: new Map<string, PermissionOffer[] | "unavailable">(),
+    drawn: new Map<string, ParentLink[]>(),
+    decideResult: (_ref: PermissionRef, _optionId: string): Promise<unknown> => Promise.resolve({ state: "permission", receipt: { state: "applied" } }),
+  }
+  const shows: Shown[] = [], notifies: string[] = [], decides: Array<[string, string]> = [], logs: Array<{ type: string }> = []
+  let fetches = 0
+  const controller = createDialogController({
+    rows: () => state.hosts,
+    approvals: async (): Promise<Approvals> => {
+      fetches++
+      const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: [] } })
+      return { state: "permissions", hosts, pending: hosts.flatMap(host => host.state === "available" ? host.value.pending : []) }
+    },
+    decide: (ref, optionId) => { decides.push([permissionKey(ref), optionId]); return state.decideResult(ref, optionId) },
+    drawnIn: ref => state.drawn.get(permissionKey(ref)) ?? [],
+    show: (content): DialogHandle => {
+      let settle!: (value: number | null) => void, fail!: (error: Error) => void
+      const result = new Promise<number | null>((resolve, reject) => { settle = resolve; fail = reject })
+      const shown: Shown = { content, closed: 0, settle, fail }
+      shows.push(shown)
+      return { result, close() { shown.closed++ } }
+    },
+    notify: (title, message) => { notifies.push(title + ": " + message) },
+    enabled: async () => state.enabled,
+    now: () => state.clock,
+    log: event => { logs.push(event) },
+  })
+  const agents = (hostId: string, ...rows: RosterRow[]) => { state.hosts.find(host => host.hostId === hostId)!.agents = rows }
+  const reply = (hostId: string, value: PermissionOffer[] | "unavailable") => { state.replies.set(hostId, value) }
+  const tick = async () => { const result = await controller.tick(); await flush(); return result }
+  const settle = async (shown: Shown, value: number | null) => { shown.settle(value); await flush() }
+  return { state, controller, shows, notifies, decides, logs, agents, reply, tick, settle, fetches: () => fetches }
+}
+
+test("an unfocused request gets a dialog and 1 decides the first option in kind order", async () => {
+  const h = harness(), request = offer(devbox, X, 1)
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [request])
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  assert.deepEqual(h.shows[0]!.content, { title: "Agency · Investigate jest on agency-pool-2", body: "Bash\n\nls\n\n/w", buttons: ["1  Yes, manually approve edits", "2  Yes, clear context and use auto mode", "3  Yes, and bypass permissions", "4  No, keep planning"] })
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.decides, [[permissionKey(request.ref), "exit-plan-default"]])
+  assert.deepEqual(h.notifies, [])
+})
+
+test("a focused request gets no dialog", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  assert.equal(h.shows.length, 0)
+  assert.equal(h.fetches(), 0)
+})
+
+test("a child whose parent is focused gets no dialog", async () => {
+  const h = harness(), request = offer(devbox, X, 1)
+  h.state.hosts.push({ hostId: laptop, label: "this laptop", agents: [row(Y, 0, 1)] })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [request]); h.reply(laptop, [])
+  h.state.drawn.set(permissionKey(request.ref), [{ hostId: laptop, agentId: Y }])
+  await h.tick()
+  assert.equal(h.shows.length, 0)
+  h.agents(laptop, row(Y, 0, 0))
+  await h.tick()
+  assert.equal(h.shows[0]!.content.title, "Agency · child Investigate jest of Fix tests on agency-pool-2")
+})
+
+test("a row from an older devbox without focusedEditors gets a dialog", async () => {
+  const h = harness()
+  const old = parseRosterRow(JSON.parse(JSON.stringify({ agentId: X, backendId: "claude-agent-acp", cwd: "/w", createdAt: "2026-12-14T00:00:00.000Z", title: null, lastActivityAt: null,
+    live: { activity: "working", handlerGeneration, providerGeneration, model: null, mode: null, pendingApprovals: 1, editors: 1, promptEditors: 1 } })))
+  h.agents(devbox, old); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  assert.equal(h.shows[0]!.content.title, "Agency · Agent 10000000 on agency-pool-2")
+})
+
+test("answering elsewhere closes the open dialog", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.reply(devbox, [])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.fetches(), 2)
+  assert.equal(h.shows[0]!.closed, 1)
+  assert.equal(h.shows.length, 1)
+})
+
+test("a host change refetches and replaces a dialog whose request was answered and replaced", async () => {
+  const h = harness(), replaced = offer(devbox, X, 2)
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.reply(devbox, [replaced])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[0]!.closed, 1)
+  assert.equal(h.shows.length, 2)
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.decides, [])
+  await h.settle(h.shows[1]!, 1)
+  assert.deepEqual(h.decides, [[permissionKey(replaced.ref), "exit-plan-default"]])
+})
+
+test("focus-steal hold keeps a focused session dialog-free while another dialog is up", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1), row(Y, 1, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2"])
+  h.agents(devbox, row(X, 1), row(Y, 1, 0))
+  await h.tick()
+  await h.settle(h.shows[0]!, 1)
+  h.state.clock = 1499
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.state.clock = 1500
+  await h.tick()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
+})
+
+test("returning to the session closes its dialog during the hold", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1), row(Y, 1, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  h.agents(devbox, row(X, 1, 1), row(Y, 1, 0))
+  await h.tick()
+  assert.equal(h.shows[0]!.closed, 1)
+  assert.equal(h.shows.length, 1)
+})
+
+test("two pending requests are shown one at a time, oldest first", async () => {
+  const h = harness(), older = offer(devbox, X, 1)
+  let n = 2
+  while (permissionKey(offer(devbox, Y, n).ref) > permissionKey(older.ref)) n++
+  const newer = offer(devbox, Y, n)
+  h.agents(devbox, row(Z, 1)); h.reply(devbox, [offer(devbox, Z, 99)])
+  await h.tick()
+  h.state.clock = 1
+  h.agents(devbox, row(Z, 1), row(X, 1)); h.reply(devbox, [offer(devbox, Z, 99), older])
+  await h.tick()
+  h.state.clock = 2
+  h.agents(devbox, row(Z, 1), row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, Z, 99), older, newer])
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  await h.settle(h.shows[0]!, null)
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  await h.settle(h.shows[1]!, null)
+  await h.tick()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Write docs on agency-pool-2", "Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
+})
+
+test("Escape dismisses a request for good, and the next one shows", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  await h.settle(h.shows[0]!, null)
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  assert.equal(h.shows[1]!.content.title, "Agency · Fix tests on agency-pool-2")
+  await h.settle(h.shows[1]!, null)
+  h.controller.changed(devbox); await flush()
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  assert.deepEqual(h.decides, [])
+})
+
+test("a lost decision notifies \"Outcome unknown: check :AgencyPermissions\" and is not shown again", async () => {
+  const h = harness()
+  h.state.decideResult = ref => Promise.reject(ref.permissionId === permission(1) ? new RequestError("UNAVAILABLE", "host agency-pool-2 did not answer in time") : new RequestError("FAILED", "the provider refused the request"))
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions"])
+  h.controller.changed(devbox); await flush()
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  await h.settle(h.shows[1]!, 1)
+  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions", "Agency: the provider refused the request"])
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+})
+
+test("an uncertain receipt notifies \"Outcome unknown: check :AgencyPermissions\"", async () => {
+  const h = harness()
+  h.state.decideResult = async () => ({ state: "permission", receipt: { commandId: permission(7), state: "uncertain" } })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  await h.settle(h.shows[0]!, 2)
+  assert.deepEqual(h.decides.map(([, optionId]) => optionId), ["exit-plan-clear-auto"])
+  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions"])
+})
+
+test("a host that misses one reply keeps its dialog and its dismissed requests", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  await h.settle(h.shows[0]!, null)
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  h.reply(devbox, "unavailable")
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[1]!.closed, 0)
+  h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[1]!.closed, 0)
+  await h.settle(h.shows[1]!, null)
+  await h.tick()
+  assert.equal(h.fetches(), 6)
+  assert.equal(h.shows.length, 2)
+})
+
+test("a request waiting 60 s behind an open dialog is announced once", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  h.state.clock = 59999
+  await h.tick()
+  assert.deepEqual(h.notifies, [])
+  h.state.clock = 60000
+  await h.tick()
+  h.state.clock = 90000
+  await h.tick()
+  assert.deepEqual(h.notifies, ["Agency: Fix tests on agency-pool-2 needs approval"])
+  assert.equal(h.shows.length, 1)
+})
+
+test("tick resolves to whether dialogs are on", async () => {
+  const h = harness()
+  assert.equal(await h.tick(), true)
+  h.state.enabled = false
+  assert.equal(await h.tick(), false)
+})
+
+test("a dialog failure falls back to a notification and the queue moves on", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  h.shows[0]!.fail(new Error("osascript failed: boom")); await flush()
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
+  assert.deepEqual(h.logs.map(event => event.type), ["permission_dialog_failed"])
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  assert.equal(h.shows[1]!.content.title, "Agency · Fix tests on agency-pool-2")
+  assert.equal(h.notifies.length, 1)
+})
+
+test("more than nine options notifies instead of showing", async () => {
+  const h = harness(), options = Array.from({ length: 10 }, (_, n) => ({ optionId: "o" + n, name: "Option " + n, kind: "allow_once" }))
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1, options)])
+  await h.tick()
+  assert.equal(h.shows.length, 0)
+  assert.equal(h.notifies.length, 1)
+  assert.match(h.notifies[0]!, /Investigate jest on agency-pool-2 needs approval with more than nine options/)
+  h.controller.changed(devbox); await flush()
+  await h.tick()
+  assert.equal(h.notifies.length, 1)
+  assert.equal(h.shows.length, 0)
+})
+
+test("turning dialogs off closes the open dialog", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.state.enabled = false
+  assert.equal(await h.tick(), false)
+  assert.equal(h.shows[0]!.closed, 1)
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.decides, [])
+})
+
+test("the dialog setting defaults off and round-trips", async t => {
+  const root = await realpath(await mkdtemp(join(tmpdir(), "agy-dialogs-")))
+  t.after(() => rm(root, { recursive: true, force: true }))
+  assert.equal(await readDialogSetting(root), false)
+  await writeDialogSetting(root, true)
+  assert.equal(await readDialogSetting(root), true)
+  await writeDialogSetting(root, false)
+  assert.equal(await readDialogSetting(root), false)
+  await writeDialogSetting(root, true)
+  await writeFile(join(root, "permission-dialogs.json"), "garbage", { mode: 0o600 })
+  assert.equal(await readDialogSetting(root), false)
+})

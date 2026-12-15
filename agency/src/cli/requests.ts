@@ -10,6 +10,7 @@ import { PROTOCOL } from "../control/protocol.js"
 import type { HandlerEnvironment } from "../handler/environment.js"
 import { readEventLog } from "../handler/event-log.js"
 import { PRE_LIVE_HANDLER, PRE_NAMES_HANDLER, RequestError, requestFailure, type RequestCode } from "../live/errors.js"
+import { readDialogSetting, writeDialogSetting } from "../hosts/dialog-setting.js"
 import { REQUEST_PROTOCOL, type LiveOperation, type LiveResult } from "../live/protocol.js"
 import { BAD_CALLER, BAD_MESSAGE_REF, EMPTY_TEXT, MESSAGE_TEXT_BYTES, OUTSIDE_AGENT, PRE_MESSAGES_HANDLER, TEXT_TOO_LARGE, UNAVAILABLE_MESSAGING } from "../messaging/model.js"
 import { markForgotten } from "../messaging/records.js"
@@ -26,7 +27,7 @@ export const REQUEST_HELP = [
   "start [--backend ID] [--agent UUID] [--cwd PATH] [--model ID] [--mode ID] (start an agent and wait until it is ready)",
   "restore AGENT (make a stopped agent live)", "stop AGENT", "set AGENT SETTING VALUE (model, mode or a provider option)",
   "prompt AGENT [--submission-id UUID] (prompt text on stdin; restores a stopped agent first)", "cancel AGENT",
-  "agents (indexed and live agents)", "excerpt AGENT [--turns 1-8]", "transcript AGENT", "models", "permissions", "permissions decide --input-json JSON (ref, optionId)",
+  "agents (indexed and live agents)", "excerpt AGENT [--turns 1-8]", "transcript AGENT", "models", "permissions", "permissions decide --input-json JSON (ref, optionId)", "permissions dialogs [on|off] (show pending permission requests as macOS dialogs on this laptop; works without a Handler)",
   "forget AGENT (delete a stopped agent from the index)", "name AGENT NAME | name AGENT --clear (give an agent a unique name; inside an Agency agent it may name only itself)",
   "log [--agent AGENT] [--since ISO_TIME] [--limit N]",
   "delegate start --input-json - (task, ref, backendId?, model?, mode?) | ask CHILD_UUID --input-json - (text) | stop CHILD_UUID | list (start and manage child agents; runs inside an Agency agent)",
@@ -191,6 +192,16 @@ async function perform(argv: readonly string[], deps: ControlDependencies): Prom
     }
     case "models": { parse(argv, [], 0, "models"); await live(true); return call({ op: "models" }) }
     case "permissions": {
+      if (argv[1] === "dialogs") {
+        const args = argv.slice(2).filter(value => value !== "--json"), setting = args[0], supported = process.platform === "darwin"
+        if (args.length > 1 || setting !== undefined && setting !== "on" && setting !== "off") throw new RequestError("INVALID", "use agy permissions dialogs [on|off]")
+        if (setting !== undefined) {
+          if (process.env.AGENCY_AGENT_ID) throw new RequestError("INVALID", "agy permissions dialogs cannot run inside an Agency agent")
+          if (setting === "on" && !supported) throw new RequestError("INVALID", "permission dialogs need macOS")
+          await writeDialogSetting(env.paths.persistentRoot, setting === "on")
+        }
+        return { state: "permission-dialogs", enabled: await readDialogSetting(env.paths.persistentRoot), supported }
+      }
       if (argv[1] === "decide") {
         if (process.env.AGENCY_AGENT_ID) throw new RequestError("INVALID", "agy permissions decide cannot run inside an Agency agent")
         const { flags } = parse(argv.slice(1), ["--input-json"], 0, "permissions decide --input-json JSON")

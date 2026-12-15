@@ -793,6 +793,9 @@ function Client:__on_state_change(old, new)
     if type(prompts) == "table" then
         prompts.embeddedContext = false
     end
+    if new == "ready" then
+        require("sodium.agency.focus").reset(self)
+    end
     if old ~= "ready" or new ~= "error" and new ~= "disconnected" then
         return
     end

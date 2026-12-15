@@ -1,0 +1,161 @@
+import { permissionKey, type PermissionOffer, type PermissionRef } from "../agent/permission-types.js"
+import type { JsonObject } from "../agent/session-config.js"
+import { reduceOffer } from "../delegation/offers.js"
+import type { ParentLink } from "../delegation/outbox.js"
+import { RequestError } from "../live/errors.js"
+import type { RosterRow } from "../live/roster.js"
+import type { AttentionHost } from "./attention.js"
+import { orderOptions } from "./option-order.js"
+import type { DialogContent, DialogHandle } from "./permission-dialog.js"
+import type { Approvals } from "./remote-requests.js"
+
+export type DialogControllerInput = {
+  rows(): AttentionHost[]
+  approvals(): Promise<Approvals>
+  decide(ref: PermissionRef, optionId: string): Promise<unknown>
+  drawnIn(ref: PermissionRef): ParentLink[]
+  show(content: DialogContent): DialogHandle
+  notify(title: string, message: string): void
+  enabled(): Promise<boolean>
+  now?(): number
+  log?(event: { type: string } & Record<string, unknown>): void
+}
+export type DialogController = { tick(): Promise<boolean>; changed(hostId: string): void; close(): void }
+
+const HOLD_MS = 1500, WAIT_MS = 60000, MAX_BUTTONS = 9, SUMMARY_LINES = 12
+const UNKNOWN = "Outcome unknown: check :AgencyPermissions"
+type Agent = { host: AttentionHost; row: RosterRow }
+type Item = { key: string; offer: PermissionOffer }
+type Queued = Item & { agent: Agent; parent: ParentLink | undefined }
+type View = { agents: Map<string, Agent>; focused(key: string): boolean; at: number }
+type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: string; handle: DialogHandle; own: boolean }
+
+const agentKey = (hostId: string, agentId: string): string => hostId + ":" + agentId
+const cut = (value: string, limit: number): string => { const chars = [...value]; return chars.length > limit ? chars.slice(0, limit).join("") : value }
+const label = ({ host, row }: Agent): string => (row.title ?? "Agent " + row.agentId.slice(0, 8)) + " on " + host.label
+
+export function createDialogController(input: DialogControllerInput): DialogController {
+  const now = input.now ?? Date.now
+  const dismissed = new Set<string>(), failed = new Set<string>(), notified = new Set<string>(), decided = new Set<string>(), waited = new Set<string>()
+  const firstSeen = new Map<string, number>(), behind = new Map<string, number>()
+  let cache = new Map<string, Item[]>(), held = new Set<string>(), open: Open | null = null, closedAt = -Infinity
+  let dirty = true, signature = "", stopped = false, again = false, running: Promise<boolean> | null = null
+  const announce = (message: string) => { try { input.notify("Agency", message) } catch {} }
+  const excluded = (key: string) => dismissed.has(key) || failed.has(key) || notified.has(key) || decided.has(key)
+
+  function view(): View {
+    const agents = new Map<string, Agent>()
+    for (const host of input.rows()) for (const row of host.agents) agents.set(agentKey(host.hostId, row.agentId), { host, row })
+    const at = now(), holding = open !== null || at - closedAt < HOLD_MS
+    return { agents, at, focused: key => (agents.get(key)?.row.live?.focusedEditors ?? 0) > 0 || holding && held.has(key) }
+  }
+  function release(entry: Open) {
+    if (open !== entry) return
+    open = null; closedAt = now(); dirty = true
+  }
+  function shut() {
+    const entry = open
+    if (!entry) return
+    entry.own = true; release(entry); entry.handle.close()
+  }
+  function failure(key: string, name: string, error: unknown) {
+    failed.add(key)
+    input.log?.({ type: "permission_dialog_failed", message: error instanceof Error ? error.message : String(error) })
+    announce(name + " needs approval")
+  }
+  async function fetch() {
+    dirty = false
+    let reply: Approvals
+    try { reply = await input.approvals() } catch (error) { dirty = true; throw error }
+    const next = new Map<string, Item[]>(), at = now()
+    for (const host of reply.hosts) next.set(host.hostId, host.state === "available" ? host.value.pending.map(offer => ({ key: permissionKey(offer.ref), offer })) : cache.get(host.hostId) ?? [])
+    cache = next
+    const pending = new Set([...cache.values()].flat().map(item => item.key))
+    for (const key of pending) if (!firstSeen.has(key)) firstSeen.set(key, at)
+    for (const set of [dismissed, failed, notified, decided, waited]) for (const key of set) if (!pending.has(key)) set.delete(key)
+    for (const map of [firstSeen, behind]) for (const key of map.keys()) if (!pending.has(key)) map.delete(key)
+  }
+  function queue(v: View): Queued[] {
+    const result: Queued[] = []
+    for (const items of cache.values()) for (const item of items) {
+      const key = agentKey(item.offer.ref.hostId, item.offer.ref.target.agentId), agent = v.agents.get(key)
+      if (!agent || !agent.row.live?.pendingApprovals || v.focused(key) || excluded(item.key)) continue
+      const parents = input.drawnIn(item.offer.ref)
+      if (parents.some(parent => v.focused(agentKey(parent.hostId, parent.agentId)))) continue
+      result.push({ ...item, agent, parent: parents[0] })
+    }
+    return result.sort((a, b) => firstSeen.get(a.key)! - firstSeen.get(b.key)! || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  }
+  function content(item: Queued, options: JsonObject[], v: View): DialogContent {
+    const { row, host } = item.agent, offer = item.offer, parent = item.parent
+    const own = row.title ?? (parent ? "" : "Agent ") + row.agentId.slice(0, 8)
+    const name = parent ? "child " + own + " of " + (v.agents.get(agentKey(parent.hostId, parent.agentId))?.row.title ?? "Agent " + parent.agentId.slice(0, 8)) : own
+    const summary = reduceOffer(offer).summary.split("\n").slice(0, SUMMARY_LINES).join("\n")
+    return { title: "Agency · " + name + " on " + host.label, body: [cut(offer.title, 200), summary, offer.originCwd].filter(part => part !== "").join("\n\n"),
+      buttons: options.map((option, index) => index + 1 + "  " + cut(typeof option.name === "string" ? option.name : String(option.optionId), 60)) }
+  }
+  function choose(entry: Open, choice: number | null) {
+    if (entry.own) return
+    release(entry)
+    if (choice === null) { dismissed.add(entry.key); return }
+    const option = entry.options[choice - 1]
+    if (!option) return failure(entry.key, entry.label, new Error("the dialog returned button " + choice))
+    decided.add(entry.key)
+    Promise.resolve().then(() => input.decide(entry.ref, String(option.optionId))).then(reply => {
+      const state = (reply as { receipt?: { state?: unknown } } | null)?.receipt?.state
+      if (state === "uncertain" || state === "claimed") announce(UNKNOWN)
+    }, error => {
+      failed.add(entry.key)
+      announce(error instanceof RequestError && error.code === "UNAVAILABLE" ? UNKNOWN : error instanceof Error ? error.message : String(error))
+    }).finally(() => { dirty = true })
+  }
+  function present(item: Queued, v: View) {
+    const name = label(item.agent), options = orderOptions(item.offer.options)
+    if (options.length > MAX_BUTTONS) { notified.add(item.key); announce(name + " needs approval with more than nine options; use Neovim or :AgencyPermissions"); return }
+    const focused = new Set([...v.agents.keys()].filter(key => v.focused(key)))
+    let handle: DialogHandle
+    try { handle = input.show(content(item, options, v)) } catch (error) { return failure(item.key, name, error) }
+    const entry: Open = { key: item.key, ref: item.offer.ref, options, label: name, handle, own: false }
+    open = entry; held = focused
+    handle.result.then(choice => choose(entry, choice), error => { if (entry.own) return; release(entry); failure(entry.key, entry.label, error) })
+  }
+
+  async function run(): Promise<boolean> {
+    const enabled = await input.enabled()
+    if (stopped) return enabled
+    if (!enabled) { shut(); return false }
+    let v = view()
+    const candidates = [...v.agents].filter(([, agent]) => (agent.row.live?.pendingApprovals ?? 0) > 0)
+    const next = candidates.map(([key, { row }]) => key + ":" + row.live!.providerGeneration + ":" + row.live!.pendingApprovals).sort().join("\n")
+    if (next !== signature) { signature = next; dirty = true }
+    if (dirty && candidates.some(([key]) => !v.focused(key))) { await fetch(); if (stopped) return enabled; v = view() }
+    const items = queue(v)
+    const shown = open
+    if (shown && !items.some(item => item.key === shown.key)) shut()
+    for (const item of items) { if (open) break; present(item, v) }
+    const current = open
+    for (const key of behind.keys()) if (!current || !items.some(item => item.key === key)) behind.delete(key)
+    if (current) for (const item of items) {
+      if (item.key === current.key) continue
+      const since = behind.get(item.key) ?? v.at
+      behind.set(item.key, since)
+      if (v.at - since >= WAIT_MS && !waited.has(item.key)) { waited.add(item.key); announce(label(item.agent) + " needs approval") }
+    }
+    return true
+  }
+  function tick(): Promise<boolean> {
+    if (stopped) return Promise.resolve(false)
+    if (running) { again = true; return running }
+    const current = run().finally(() => {
+      running = null
+      if (again && !stopped) { again = false; void tick().catch(() => {}) }
+    })
+    running = current
+    return current
+  }
+  return {
+    tick,
+    changed() { dirty = true; void tick().catch(() => {}) },
+    close() { stopped = true; shut() },
+  }
+}

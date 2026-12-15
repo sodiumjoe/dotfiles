@@ -16,7 +16,7 @@ trap 'rm -rf "$test_runtime_root"' EXIT
 
 export DOTFILES_TEST_ROOT="$DOTFILES"
 
-env \
+env -u TMUX -u TMUX_PANE \
   HOME="$DOTFILES/home" \
   XDG_DATA_HOME="$nvim_data_home" \
   XDG_STATE_HOME="$test_state_home" \

@@ -67,7 +67,7 @@ function M.new(deps)
         if closed or not available then return end
         local identity, offer, token = key(ref), requests[key(ref)], epoch
         if not offer then return end
-        select(vim.deepcopy(offer.options), { prompt = offer.title .. " · " .. ref.hostId:sub(1, 12) .. ":" .. offer.originCwd,
+        select(require("agentic.ui.permission_manager")._sort_permission_options(vim.deepcopy(offer.options)), { prompt = offer.title .. " · " .. ref.hostId:sub(1, 12) .. ":" .. offer.originCwd,
             format_item = function(option) return option.name end, preview = function() return api.preview(offer) end }, function(option)
             if closed or token ~= epoch or not available or not option or not requests[identity] or not vim.deep_equal(requests[identity], offer) then return end
             local advertised = false

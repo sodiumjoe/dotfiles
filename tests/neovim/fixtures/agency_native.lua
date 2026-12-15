@@ -68,8 +68,10 @@ function M.new(opts)
             vim.cmd("silent! only!")
             vim.api.nvim_win_set_buf(0, vim.api.nvim_create_buf(true, false))
             vim.wo.winfixheight = false
+            require("sodium.agency.focus").teardown()
             package.loaded["sodium.agency"] = nil
             package.loaded["sodium.agency.screen"] = nil
+            package.loaded["sodium.agency.focus"] = nil
         end }
 end
 return M
