@@ -45,6 +45,7 @@ end
 
 function M.reset(client)
     sent[client] = nil
+    vim.schedule(function() require("sodium.agency.focus").report() end)
 end
 
 local function check()
@@ -56,7 +57,7 @@ local function check()
         state.attached = (count or 0) ~= 0
         M.report()
     end
-    local ok = pcall(vim.system, command, { text = true }, function(result)
+    local ok = pcall(vim.system, command, { text = true, timeout = 1000 }, function(result)
         local count = result.code == 0 and tonumber(vim.trim(result.stdout or "")) or nil
         vim.schedule(function() settle(count) end)
     end)
@@ -90,7 +91,9 @@ function M.setup()
     end })
     vim.api.nvim_create_autocmd({ "TabEnter", "WinNew", "WinClosed", "BufWinEnter" }, { group = group, callback = soon })
     local timer = assert(vim.uv.new_timer())
-    timer:start(3000, 3000, vim.schedule_wrap(check))
+    timer:start(3000, 3000, vim.schedule_wrap(function()
+        if state.terminal then check() end
+    end))
     _G.AgencyFocusTimer = timer
 end
 
