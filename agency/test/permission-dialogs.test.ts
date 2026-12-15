@@ -6,7 +6,7 @@ import { join } from "node:path"
 import { readDialogSetting, writeDialogSetting } from "../src/hosts/dialog-setting.js"
 import { permissionKey, type PermissionOffer, type PermissionRef } from "../src/agent/permission-types.js"
 import type { JsonObject } from "../src/agent/session-config.js"
-import type { ParentLink } from "../src/delegation/outbox.js"
+import type { DrawnLink } from "../src/delegation/coordinator.js"
 import type { AttentionHost } from "../src/hosts/attention.js"
 import type { DialogContent, DialogHandle } from "../src/hosts/permission-dialog.js"
 import { createDialogController } from "../src/hosts/permission-dialogs.js"
@@ -42,22 +42,25 @@ function harness() {
     clock: 0,
     enabled: true,
     hosts: [{ hostId: devbox, label: "agency-pool-2", agents: [] }] as AttentionHost[],
-    replies: new Map<string, PermissionOffer[] | "unavailable">(),
-    drawn: new Map<string, ParentLink[]>(),
+    replies: new Map<string, PermissionOffer[] | "unavailable" | "offline">(),
+    drawn: new Map<string, DrawnLink[]>(),
+    showFails: 0,
+    logFails: false,
     decideResult: (_ref: PermissionRef, _optionId: string): Promise<unknown> => Promise.resolve({ state: "permission", receipt: { state: "applied" } }),
   }
-  const shows: Shown[] = [], notifies: string[] = [], decides: Array<[string, string]> = [], logs: Array<{ type: string }> = []
+  const shows: Shown[] = [], notifies: string[] = [], decides: Array<[string, string]> = [], logs: Array<{ type: string } & Record<string, unknown>> = []
   let fetches = 0
   const controller = createDialogController({
     rows: () => state.hosts,
     approvals: async (): Promise<Approvals> => {
       fetches++
-      const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: [] } })
+      const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : reply === "offline" ? { hostId, state: "unavailable", code: "OFFLINE", message: "host is offline" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: [] } })
       return { state: "permissions", hosts, pending: hosts.flatMap(host => host.state === "available" ? host.value.pending : []) }
     },
     decide: (ref, optionId) => { decides.push([permissionKey(ref), optionId]); return state.decideResult(ref, optionId) },
     drawnIn: ref => state.drawn.get(permissionKey(ref)) ?? [],
     show: (content): DialogHandle => {
+      if (state.showFails > 0) { state.showFails--; throw new Error("show failed") }
       let settle!: (value: number | null) => void, fail!: (error: Error) => void
       const result = new Promise<number | null>((resolve, reject) => { settle = resolve; fail = reject })
       const shown: Shown = { content, closed: 0, settle, fail }
@@ -67,10 +70,10 @@ function harness() {
     notify: (title, message) => { notifies.push(title + ": " + message) },
     enabled: async () => state.enabled,
     now: () => state.clock,
-    log: event => { logs.push(event) },
+    log: event => { logs.push(event); if (state.logFails) throw new Error("log failed") },
   })
   const agents = (hostId: string, ...rows: RosterRow[]) => { state.hosts.find(host => host.hostId === hostId)!.agents = rows }
-  const reply = (hostId: string, value: PermissionOffer[] | "unavailable") => { state.replies.set(hostId, value) }
+  const reply = (hostId: string, value: PermissionOffer[] | "unavailable" | "offline") => { state.replies.set(hostId, value) }
   const tick = async () => { const result = await controller.tick(); await flush(); return result }
   const settle = async (shown: Shown, value: number | null) => { shown.settle(value); await flush() }
   return { state, controller, shows, notifies, decides, logs, agents, reply, tick, settle, fetches: () => fetches }
@@ -99,12 +102,26 @@ test("a child whose parent is focused gets no dialog", async () => {
   const h = harness(), request = offer(devbox, X, 1)
   h.state.hosts.push({ hostId: laptop, label: "this laptop", agents: [row(Y, 0, 1)] })
   h.agents(devbox, row(X, 1)); h.reply(devbox, [request]); h.reply(laptop, [])
-  h.state.drawn.set(permissionKey(request.ref), [{ hostId: laptop, agentId: Y }])
+  h.state.drawn.set(permissionKey(request.ref), [{ parent: { hostId: laptop, agentId: Y }, kind: "child" }])
   await h.tick()
   assert.equal(h.shows.length, 0)
   h.agents(laptop, row(Y, 0, 0))
   await h.tick()
   assert.equal(h.shows[0]!.content.title, "Agency · child Investigate jest of Fix tests on agency-pool-2")
+})
+
+test("a message receiver's dialog names the sender", async () => {
+  const h = harness(), request = offer(devbox, X, 1), unnamed = "40000000-0000-4000-8000-000000000000"
+  h.state.hosts.push({ hostId: laptop, label: "this laptop", agents: [row(Y, 0)] })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [request]); h.reply(laptop, [])
+  h.state.drawn.set(permissionKey(request.ref), [{ parent: { hostId: laptop, agentId: Y }, kind: "message" }])
+  await h.tick()
+  assert.equal(h.shows[0]!.content.title, "Agency · Investigate jest (message from Fix tests) on agency-pool-2")
+  await h.settle(h.shows[0]!, null)
+  const next = offer(devbox, X, 2)
+  h.reply(devbox, [request, next]); h.state.drawn.set(permissionKey(next.ref), [{ parent: { hostId: laptop, agentId: unnamed }, kind: "message" }])
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[1]!.content.title, "Agency · Investigate jest (message from Agent 40000000) on agency-pool-2")
 })
 
 test("a row from an older devbox without focusedEditors gets a dialog", async () => {
@@ -256,6 +273,18 @@ test("a host that misses one reply keeps its dialog and its dismissed requests",
   assert.equal(h.shows.length, 2)
 })
 
+test("a host that goes offline closes its dialog", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.reply(devbox, "offline")
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows[0]!.closed, 1)
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.decides, [])
+})
+
 test("a request waiting 60 s behind an open dialog is announced once", async () => {
   const h = harness()
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
@@ -293,6 +322,44 @@ test("a dialog failure falls back to a notification and the queue moves on", asy
   assert.equal(h.shows.length, 2)
   assert.equal(h.shows[1]!.content.title, "Agency · Fix tests on agency-pool-2")
   assert.equal(h.notifies.length, 1)
+})
+
+test("a log that throws on a dialog failure leaves no unhandled rejection", async t => {
+  const h = harness(), unhandled: unknown[] = [], listener = (reason: unknown) => { unhandled.push(reason) }
+  process.on("unhandledRejection", listener)
+  t.after(() => { process.off("unhandledRejection", listener) })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.state.logFails = true
+  h.shows[0]!.fail(new Error("osascript failed: boom")); await flush(); await flush()
+  assert.deepEqual(unhandled, [])
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
+  assert.deepEqual(h.logs, [{ type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "osascript failed: boom" }])
+})
+
+test("a show that throws for one request lets the next request's dialog show", async () => {
+  const h = harness()
+  h.state.showFails = 1; h.state.logFails = true
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  assert.equal(await h.tick(), true)
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  assert.equal(await h.tick(), true)
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Fix tests on agency-pool-2"])
+})
+
+test("close() closes the open dialog and later ticks show nothing", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.controller.close()
+  assert.equal(h.shows[0]!.closed, 1)
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  assert.equal(await h.tick(), false)
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows.length, 1)
+  await h.settle(h.shows[0]!, 1)
+  assert.deepEqual(h.decides, [])
 })
 
 test("more than nine options notifies instead of showing", async () => {

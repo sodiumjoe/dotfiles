@@ -24,7 +24,8 @@ export type DelegateRequest =
   | { op: "stop"; parent: ParentLink; childId: string }
   | { op: "list"; parent: ParentLink }
   | { op: "decide"; parent: ParentLink; ref: PermissionRef; optionId: string }
-export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void; poolStatus(hostId: string): boolean | null; offersChanged(parents: ParentLink[], force: boolean): void; drawnIn(ref: PermissionRef): ParentLink[] }
+export type DrawnLink = { parent: ParentLink; kind: "child" | "message" }
+export type Coordinator = { handle(request: DelegateRequest): Promise<JsonObject>; changed(hostId: string): void; tick(): void; poolStatus(hostId: string): boolean | null; offersChanged(parents: ParentLink[], force: boolean): void; drawnIn(ref: PermissionRef): DrawnLink[] }
 export type CoordinatorMessages = { senders(): ParentLink[]; items(sender: ParentLink): Array<{ key: string; hostId: string; messageId: string; offer: ParentOffer }>; capable(hostId: string): boolean; empty(hostId: string): boolean | null }
 type Pending = { parent: ParentLink; box: string | null; hostId: string | null; state: "choosing" | "creating" | "starting"; cancelled: boolean }
 type Failure = { childId: string; parent: ParentLink; box: string | null; submissionId: string; text: string; state: string; at: number; misses: number }
@@ -488,7 +489,8 @@ export function createCoordinator(input: { hostId: string; generation: string; h
     drawnIn(ref) {
       const key = permissionKey(ref), child = parents.get(ref.target.agentId)
       const senders = (input.messages?.senders() ?? []).filter(sender => input.messages!.items(sender).some(item => permissionKey(item.offer.ref) === key))
-      return [...new Map([...child ? [child] : [], ...senders].map(parent => [parentKey(parent), parent])).values()]
+      const links: DrawnLink[] = [...child ? [{ parent: child, kind: "child" as const }] : [], ...senders.map(parent => ({ parent, kind: "message" as const }))]
+      return links.filter((link, index) => links.findIndex(other => parentKey(other.parent) === parentKey(link.parent)) === index)
     },
     poolStatus(hostId) {
       const name = host(hostId)?.name ?? named.get(hostId) ?? null

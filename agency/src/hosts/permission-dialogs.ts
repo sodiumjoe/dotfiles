@@ -1,7 +1,7 @@
 import { permissionKey, type PermissionOffer, type PermissionRef } from "../agent/permission-types.js"
 import type { JsonObject } from "../agent/session-config.js"
 import { reduceOffer } from "../delegation/offers.js"
-import type { ParentLink } from "../delegation/outbox.js"
+import type { DrawnLink } from "../delegation/coordinator.js"
 import { RequestError } from "../live/errors.js"
 import type { RosterRow } from "../live/roster.js"
 import type { AttentionHost } from "./attention.js"
@@ -13,7 +13,7 @@ export type DialogControllerInput = {
   rows(): AttentionHost[]
   approvals(): Promise<Approvals>
   decide(ref: PermissionRef, optionId: string): Promise<unknown>
-  drawnIn(ref: PermissionRef): ParentLink[]
+  drawnIn(ref: PermissionRef): DrawnLink[]
   show(content: DialogContent): DialogHandle
   notify(title: string, message: string): void
   enabled(): Promise<boolean>
@@ -26,7 +26,7 @@ const HOLD_MS = 1500, WAIT_MS = 60000, MAX_BUTTONS = 9, SUMMARY_LINES = 12
 const UNKNOWN = "Outcome unknown: check :AgencyPermissions"
 type Agent = { host: AttentionHost; row: RosterRow }
 type Item = { key: string; offer: PermissionOffer }
-type Queued = Item & { agent: Agent; parent: ParentLink | undefined }
+type Queued = Item & { agent: Agent; link: DrawnLink | undefined }
 type View = { agents: Map<string, Agent>; focused(key: string): boolean; at: number }
 type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: string; handle: DialogHandle; own: boolean }
 
@@ -58,9 +58,12 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (!entry) return
     entry.own = true; release(entry); entry.handle.close()
   }
-  function failure(key: string, name: string, error: unknown) {
+  function record(ref: PermissionRef, error: unknown) {
+    try { input.log?.({ type: "permission_dialog_failed", hostId: ref.hostId, agentId: ref.target.agentId, message: error instanceof Error ? error.message : String(error) }) } catch {}
+  }
+  function failure(key: string, ref: PermissionRef, name: string, error: unknown) {
     failed.add(key)
-    input.log?.({ type: "permission_dialog_failed", message: error instanceof Error ? error.message : String(error) })
+    record(ref, error)
     announce(name + " needs approval")
   }
   async function fetch() {
@@ -68,7 +71,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     let reply: Approvals
     try { reply = await input.approvals() } catch (error) { dirty = true; throw error }
     const next = new Map<string, Item[]>(), at = now()
-    for (const host of reply.hosts) next.set(host.hostId, host.state === "available" ? host.value.pending.map(offer => ({ key: permissionKey(offer.ref), offer })) : cache.get(host.hostId) ?? [])
+    for (const host of reply.hosts) next.set(host.hostId, host.state === "available" ? host.value.pending.map(offer => ({ key: permissionKey(offer.ref), offer })) : host.code === "UNAVAILABLE" ? cache.get(host.hostId) ?? [] : [])
     cache = next
     const pending = new Set([...cache.values()].flat().map(item => item.key))
     for (const key of pending) if (!firstSeen.has(key)) firstSeen.set(key, at)
@@ -80,16 +83,17 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     for (const items of cache.values()) for (const item of items) {
       const key = agentKey(item.offer.ref.hostId, item.offer.ref.target.agentId), agent = v.agents.get(key)
       if (!agent || !agent.row.live?.pendingApprovals || v.focused(key) || excluded(item.key)) continue
-      const parents = input.drawnIn(item.offer.ref)
-      if (parents.some(parent => v.focused(agentKey(parent.hostId, parent.agentId)))) continue
-      result.push({ ...item, agent, parent: parents[0] })
+      const links = input.drawnIn(item.offer.ref)
+      if (links.some(({ parent }) => v.focused(agentKey(parent.hostId, parent.agentId)))) continue
+      result.push({ ...item, agent, link: links[0] })
     }
     return result.sort((a, b) => firstSeen.get(a.key)! - firstSeen.get(b.key)! || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
   }
   function content(item: Queued, options: JsonObject[], v: View): DialogContent {
-    const { row, host } = item.agent, offer = item.offer, parent = item.parent
-    const own = row.title ?? (parent ? "" : "Agent ") + row.agentId.slice(0, 8)
-    const name = parent ? "child " + own + " of " + (v.agents.get(agentKey(parent.hostId, parent.agentId))?.row.title ?? "Agent " + parent.agentId.slice(0, 8)) : own
+    const { row, host } = item.agent, offer = item.offer, link = item.link
+    const child = link?.kind === "child", own = row.title ?? (child ? "" : "Agent ") + row.agentId.slice(0, 8)
+    const other = link && (v.agents.get(agentKey(link.parent.hostId, link.parent.agentId))?.row.title ?? "Agent " + link.parent.agentId.slice(0, 8))
+    const name = !link ? own : child ? "child " + own + " of " + other : own + " (message from " + other + ")"
     const summary = reduceOffer(offer).summary.split("\n").slice(0, SUMMARY_LINES).join("\n")
     return { title: "Agency · " + name + " on " + host.label, body: [cut(offer.title, 200), summary, offer.originCwd].filter(part => part !== "").join("\n\n"),
       buttons: options.map((option, index) => index + 1 + "  " + cut(typeof option.name === "string" ? option.name : String(option.optionId), 60)) }
@@ -99,7 +103,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     release(entry)
     if (choice === null) { dismissed.add(entry.key); return }
     const option = entry.options[choice - 1]
-    if (!option) return failure(entry.key, entry.label, new Error("the dialog returned button " + choice))
+    if (!option) return failure(entry.key, entry.ref, entry.label, new Error("the dialog returned button " + choice))
     decided.add(entry.key)
     Promise.resolve().then(() => input.decide(entry.ref, String(option.optionId))).then(reply => {
       const state = (reply as { receipt?: { state?: unknown } } | null)?.receipt?.state
@@ -114,10 +118,10 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (options.length > MAX_BUTTONS) { notified.add(item.key); announce(name + " needs approval with more than nine options; use Neovim or :AgencyPermissions"); return }
     const focused = new Set([...v.agents.keys()].filter(key => v.focused(key)))
     let handle: DialogHandle
-    try { handle = input.show(content(item, options, v)) } catch (error) { return failure(item.key, name, error) }
+    try { handle = input.show(content(item, options, v)) } catch (error) { return failure(item.key, item.offer.ref, name, error) }
     const entry: Open = { key: item.key, ref: item.offer.ref, options, label: name, handle, own: false }
     open = entry; held = focused
-    handle.result.then(choice => choose(entry, choice), error => { if (entry.own) return; release(entry); failure(entry.key, entry.label, error) })
+    handle.result.then(choice => choose(entry, choice), error => { if (entry.own) return; release(entry); failure(entry.key, entry.ref, entry.label, error) }).catch(error => record(entry.ref, error))
   }
 
   async function run(): Promise<boolean> {
@@ -132,7 +136,10 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     const items = queue(v)
     const shown = open
     if (shown && !items.some(item => item.key === shown.key)) shut()
-    for (const item of items) { if (open) break; present(item, v) }
+    for (const item of items) {
+      if (open) break
+      try { present(item, v) } catch (error) { failure(item.key, item.offer.ref, label(item.agent), error) }
+    }
     const current = open
     for (const key of behind.keys()) if (!current || !items.some(item => item.key === key)) behind.delete(key)
     if (current) for (const item of items) {
