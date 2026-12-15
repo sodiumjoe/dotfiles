@@ -5,24 +5,41 @@ import { DIALOG_SCRIPT, showDialog, type DialogContent } from "../src/hosts/perm
 type Callback = (error: Error | null, stdout: string, stderr: string) => void
 
 function fakeSpawn() {
-  const calls: { file: string; args: string[]; callback: Callback; killed: string[] }[] = []
+  const calls: { file: string; args: string[]; callback: Callback; killed: string[]; written: string[]; ended: boolean }[] = []
   const spawn = ((file: string, args: string[], ...rest: unknown[]) => {
     const callback = rest[rest.length - 1] as Callback
-    const call = { file, args, callback, killed: [] as string[] }
+    const call = { file, args, callback, killed: [] as string[], written: [] as string[], ended: false }
     calls.push(call)
-    return { kill(signal: string) { call.killed.push(signal); return true } }
+    const stdin = {
+      end(chunk?: string) {
+        if (chunk !== undefined) call.written.push(chunk)
+        call.ended = true
+      },
+    }
+    return { stdin, kill(signal: string) { call.killed.push(signal); return true } }
   }) as never
   return { calls, spawn }
 }
 
 const content: DialogContent = { title: "Agency secret-title", body: "Bash: ls", buttons: ["1  Yes", "2  Always", "3  No"] }
 
-test("the content goes in as one JSON argument, never into the script", () => {
+test("the content goes in on stdin, never into the script or the arguments", () => {
   const { calls, spawn } = fakeSpawn()
   showDialog(content, spawn)
   assert.equal(calls[0]!.file, "/usr/bin/osascript")
-  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", "-e", DIALOG_SCRIPT, JSON.stringify(content)])
+  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", "-e", DIALOG_SCRIPT])
+  assert.deepEqual(calls[0]!.written, [JSON.stringify(content)])
+  assert.equal(calls[0]!.ended, true)
   assert.equal(DIALOG_SCRIPT.includes("secret-title"), false)
+  assert.equal(calls[0]!.args.some(arg => arg.includes("secret-title")), false)
+})
+
+test("long content still goes on stdin", () => {
+  const { calls, spawn } = fakeSpawn()
+  const long = { ...content, body: "x".repeat(5000) }
+  showDialog(long, spawn)
+  assert.deepEqual(calls[0]!.args, ["-l", "JavaScript", "-e", DIALOG_SCRIPT])
+  assert.deepEqual(calls[0]!.written, [JSON.stringify(long)])
 })
 
 test("stdout 3 resolves 3 and an empty line resolves null", async () => {

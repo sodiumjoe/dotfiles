@@ -3,7 +3,8 @@ import { execFile, type ExecFileException } from "node:child_process"
 export type DialogContent = { title: string; body: string; buttons: string[] }
 export type DialogHandle = { result: Promise<number | null>; close(): void }
 
-export const DIALOG_SCRIPT = `ObjC.import("AppKit")
+export const DIALOG_SCRIPT = `ObjC.import("Foundation")
+ObjC.import("AppKit")
 let choices = null
 let count = 0
 ObjC.registerSubclass({ name: "AgencyDigitKeys", superclass: "NSView", methods: {
@@ -19,8 +20,10 @@ ObjC.registerSubclass({ name: "AgencyDigitKeys", superclass: "NSView", methods: 
     return true
   } },
 } })
-function run(argv) {
-  const content = JSON.parse(argv[0])
+function run() {
+  const data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile
+  const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js
+  const content = JSON.parse(text)
   const app = $.NSApplication.sharedApplication
   app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
   const alert = $.NSAlert.alloc.init
@@ -45,9 +48,9 @@ function failureMessage(error: ExecFileException, stderr: unknown): string {
 
 export function showDialog(content: DialogContent, spawn: typeof execFile = execFile): DialogHandle {
   let closed = false
-  let child: { kill(signal?: NodeJS.Signals): boolean } | undefined
+  let child: { kill(signal?: NodeJS.Signals): boolean; stdin?: { end(chunk: string): unknown; on?(event: "error", listener: () => void): unknown } | null } | undefined
   const result = new Promise<number | null>((resolve, reject) => {
-    child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", DIALOG_SCRIPT, JSON.stringify(content)], (error, stdout, stderr) => {
+    child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", DIALOG_SCRIPT], (error, stdout, stderr) => {
       if (closed) return resolve(null)
       if (error) return reject(new Error(failureMessage(error, stderr)))
       const text = String(stdout).trim()
@@ -57,6 +60,11 @@ export function showDialog(content: DialogContent, spawn: typeof execFile = exec
       resolve(number)
     })
   })
+  const input = child?.stdin
+  input?.on?.("error", () => {})
+  try {
+    input?.end(JSON.stringify(content))
+  } catch {}
   return {
     result,
     close() {
