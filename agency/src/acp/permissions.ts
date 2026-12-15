@@ -10,6 +10,8 @@ export type PermissionBroker = {
   attach(target: AgentTuple, client: PermissionClient): void
   attached(target: AgentTuple): number
   promptAttached(target: AgentTuple): number
+  focus(connectionId: string, agentIds: string[]): void
+  focusAttached(target: AgentTuple): number
   messageAttached(target: AgentTuple): number
   decision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   detach(connectionId: string, target?: AgentTuple): void
@@ -24,6 +26,7 @@ function declined(params: JsonObject): JsonObject {
 
 export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd?(target: AgentTuple): string; respond(target: AgentTuple, id: string | number, result: JsonObject): unknown }): PermissionBroker {
   const requests = new Map<string, Request>(), clients = new Map<string, { client: PermissionClient; targets: Set<string>; offers: Map<string, Request> }>()
+  const focused = new Map<string, Set<string>>()
   const send = (client: PermissionClient, frame: JsonObject): void => { try { client.send(frame) } catch { detach(client.connectionId) } }
   const count = (target: AgentTuple, matches: (client: PermissionClient) => boolean): number => { let found = 0; for (const value of clients.values()) if (matches(value.client) && value.targets.has(tupleKey(target))) found++; return found }
   function offer(request: Request, connectionId: string): void {
@@ -52,6 +55,7 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
     if (key) attached.targets.delete(key)
     else clients.delete(connectionId)
   }
+  const forget = (connectionId: string, target?: AgentTuple): void => { if (!target) focused.delete(connectionId); detach(connectionId, target) }
   input.routing?.subscribe(event => {
     if (event.kind !== "receipt" && event.kind !== "withdraw") return
     const ref = event.kind === "receipt" ? event.receipt.ref : event.ref
@@ -81,6 +85,8 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
       for (const request of requests.values()) if ((!input.routing || request.ref) && tupleKey(request.target) === tupleKey(target)) offer(request, client.connectionId)
     },
     attached(target) { let count = 0; for (const value of clients.values()) if (value.targets.has(tupleKey(target))) count++; return count },
+    focus(connectionId, agentIds) { if (agentIds.length) focused.set(connectionId, new Set(agentIds)); else focused.delete(connectionId) },
+    focusAttached(target) { return count(target, client => focused.get(client.connectionId)?.has(target.agentId) === true) },
     promptAttached(target) { return count(target, client => client.prompts === true) },
     messageAttached(target) { return count(target, client => client.prompts === true && client.messages === true) },
     async decision(connectionId, requestId, result) {
@@ -100,7 +106,7 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
       if (outcome && !Array.isArray(outcome) && typeof outcome === "object" && outcome.outcome === "selected") offer(request, connectionId)
       return false
     },
-    detach,
+    detach: forget,
     invalidate(target) { void input.routing?.invalidate(target).catch(() => {}); for (const request of [...requests.values()]) if (tupleKey(request.target) === tupleKey(target)) remove(request) },
   }
 }

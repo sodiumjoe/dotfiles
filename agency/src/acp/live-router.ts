@@ -137,7 +137,7 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       const agency = field(field(params.clientCapabilities, "_meta"), "agency")
       prompts = field(agency, "childPermissions") === true
       messagePrompts = field(agency, "messagePermissions") === true
-      return { protocolVersion: 1, agentCapabilities: capabilities, authMethods: [], agentInfo: { name: "agency", version: "1" } }
+      return { protocolVersion: 1, agentCapabilities: { ...capabilities, _meta: { agency: { focus: true } } }, authMethods: [], agentInfo: { name: "agency", version: "1" } }
     }
     if (!initialized) throw new AcpError(-32600, "Initialize required")
     if (method === "authenticate") throw new RequestError("INVALID", "Agency sessions do not authenticate")
@@ -177,6 +177,12 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
     if (method === "agency/entry") {
       const commandId = checked(() => id(params.commandId)), hostId = checked(() => hash(params.hostId)), target = checked(() => parseTuple(params.target))
       return json(await remote().entry(commandId, hostId, target))
+    }
+    if (method === "agency/focus") {
+      const agentIds: string[] = []
+      for (const sessionId of Array.isArray(params.sessionIds) ? params.sessionIds : []) { try { agentIds.push(parseLogicalSessionId(sessionId)) } catch {} }
+      core.focusEditors(input.connectionId, agentIds)
+      return {}
     }
     if (method === "agency/stop") return json({ state: "agent", agent: await core.stop(checked(() => id(params.agentId))) })
     if (method === "agency/detach") {

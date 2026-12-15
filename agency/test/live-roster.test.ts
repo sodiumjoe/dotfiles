@@ -52,3 +52,10 @@ test("a remote row keeps attention counts and treats rows from older devboxes as
   assert.deepEqual([current.pendingApprovals, current.editors, older.pendingApprovals, older.editors], [2, 1, 0, 0])
   for (const bad of [-1, 1.5, "1"]) assert.throws(() => parseRosterRow({ ...base, live: { ...live, pendingApprovals: bad } }), /INVALID_HOST_REPLY/)
 })
+test("parseRosterRow reads focusedEditors as a count that defaults to zero", () => {
+  const base = { agentId: "00000000-0000-4000-8000-000000000001", backendId: "codex-acp", cwd: "/tmp", createdAt: "2026-01-01T00:00:00.000Z", title: null, lastActivityAt: null }
+  const live = { activity: "idle", handlerGeneration: "00000000-0000-4000-8000-000000000002", providerGeneration: "00000000-0000-4000-8000-000000000003", model: null, mode: null }
+  assert.equal(parseRosterRow({ ...base, live }).live!.focusedEditors, 0)
+  assert.equal(parseRosterRow({ ...base, live: { ...live, focusedEditors: 2 } }).live!.focusedEditors, 2)
+  assert.throws(() => parseRosterRow({ ...base, live: { ...live, focusedEditors: -1 } }), /INVALID_HOST_REPLY/)
+})
