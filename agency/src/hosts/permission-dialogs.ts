@@ -32,6 +32,7 @@ type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: str
 
 const agentKey = (hostId: string, agentId: string): string => hostId + ":" + agentId
 const cut = (value: string, limit: number): string => { const chars = [...value]; return chars.length > limit ? chars.slice(0, limit).join("") : value }
+const describe = (error: unknown): string => { try { return error instanceof Error ? String(error.message) : String(error) } catch { return "unreadable error" } }
 const label = ({ host, row }: Agent): string => (row.title ?? "Agent " + row.agentId.slice(0, 8)) + " on " + host.label
 
 export function createDialogController(input: DialogControllerInput): DialogController {
@@ -64,7 +65,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     entry.handle.close()
   }
   function record(ref: PermissionRef, error: unknown) {
-    note(ref, "permission_dialog_failed", { message: error instanceof Error ? error.message : String(error) })
+    note(ref, "permission_dialog_failed", { message: describe(error) })
   }
   function failure(key: string, ref: PermissionRef, name: string, error: unknown) {
     failed.add(key)
@@ -123,7 +124,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
       if (state === "uncertain" || state === "claimed") announce(UNKNOWN)
     }, error => {
       failed.add(entry.key)
-      announce(error instanceof RequestError && error.code === "UNAVAILABLE" ? UNKNOWN : error instanceof Error ? error.message : String(error))
+      announce(error instanceof RequestError && error.code === "UNAVAILABLE" ? UNKNOWN : describe(error))
     }).finally(() => { dirty = true })
   }
   function present(item: Queued, v: View) {

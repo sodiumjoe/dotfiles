@@ -338,6 +338,24 @@ test("a log that throws on a dialog failure leaves no unhandled rejection", asyn
   assert.deepEqual(h.logs, [{ type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 }, { type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "osascript failed: boom" }])
 })
 
+test("an error whose message can't be read is still logged and announced without an unhandled rejection", async t => {
+  const h = harness(), unhandled: unknown[] = [], listener = (reason: unknown) => { unhandled.push(reason) }
+  process.on("unhandledRejection", listener)
+  t.after(() => { process.off("unhandledRejection", listener) })
+  const unreadable = (): Error => { const error = new Error("hidden"); Object.defineProperty(error, "message", { get() { throw error } }); return error }
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.shows[0]!.fail(unreadable()); await flush(); await flush()
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "unreadable error" })
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
+  h.state.decideResult = () => Promise.reject(unreadable())
+  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  await h.tick()
+  await h.settle(h.shows[1]!, 1); await flush()
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval", "Agency: unreadable error"])
+  assert.deepEqual(unhandled, [])
+})
+
 test("a show that throws for one request lets the next request's dialog show", async () => {
   const h = harness()
   h.state.showFails = 1; h.state.logFails = true
