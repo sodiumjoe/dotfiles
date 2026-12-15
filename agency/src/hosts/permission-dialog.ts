@@ -1,0 +1,63 @@
+import { execFile } from "node:child_process"
+
+export type DialogContent = { title: string; body: string; buttons: string[] }
+export type DialogHandle = { result: Promise<number | null>; close(): void }
+
+export const DIALOG_SCRIPT = `ObjC.import("AppKit")
+let choices = null
+let count = 0
+ObjC.registerSubclass({ name: "AgencyDigitKeys", superclass: "NSView", methods: {
+  "performKeyEquivalent:": { types: ["bool", ["id"]], implementation: function (event) {
+    const key = event.charactersIgnoringModifiers.js
+    if (key === "\\u001b") {
+      $.NSApplication.sharedApplication.abortModal
+      return true
+    }
+    const index = Number(key) - 1
+    if (!choices || !Number.isInteger(index) || index < 0 || index >= count) return false
+    choices.objectAtIndex(index).performClick(null)
+    return true
+  } },
+} })
+function run(argv) {
+  const content = JSON.parse(argv[0])
+  const app = $.NSApplication.sharedApplication
+  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+  const alert = $.NSAlert.alloc.init
+  alert.messageText = content.title
+  alert.informativeText = content.body
+  content.buttons.forEach(name => alert.addButtonWithTitle(name))
+  choices = alert.buttons
+  count = content.buttons.length
+  alert.accessoryView = $.AgencyDigitKeys.alloc.initWithFrame($.NSMakeRect(0, 0, 1, 1))
+  alert.window.level = $.NSFloatingWindowLevel
+  alert.layout
+  app.activateIgnoringOtherApps(true)
+  const response = alert.runModal
+  if (response === $.NSModalResponseAbort) return ""
+  return String(response - $.NSAlertFirstButtonReturn + 1)
+}`
+
+export function showDialog(content: DialogContent, spawn: typeof execFile = execFile): DialogHandle {
+  let closed = false
+  let child: { kill(signal?: NodeJS.Signals): boolean } | undefined
+  const result = new Promise<number | null>((resolve, reject) => {
+    child = spawn("/usr/bin/osascript", ["-l", "JavaScript", "-e", DIALOG_SCRIPT, JSON.stringify(content)], (error, stdout, stderr) => {
+      if (closed) return resolve(null)
+      if (error) return reject(new Error("osascript failed: " + (String(stderr).trim() || error.message)))
+      const text = String(stdout).trim()
+      if (text === "") return resolve(null)
+      const number = /^\d+$/.test(text) ? Number(text) : 0
+      if (number < 1 || number > content.buttons.length) return reject(new Error("osascript printed an unexpected answer: " + text.slice(0, 40)))
+      resolve(number)
+    })
+  })
+  return {
+    result,
+    close() {
+      if (closed) return
+      closed = true
+      child?.kill("SIGTERM")
+    },
+  }
+}
