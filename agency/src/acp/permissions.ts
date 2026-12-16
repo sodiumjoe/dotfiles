@@ -1,5 +1,6 @@
 import { permissionKey, type PermissionRef } from "../agent/permission-types.js"
 import type { PermissionArbiter } from "../agent/permission-arbiter.js"
+import { absolutePath } from "../config/validate.js"
 import { randomUUID } from "node:crypto"
 import type { JsonObject } from "../agent/session-config.js"
 import { AgentError, type AgentTuple } from "../agent/types.js"
@@ -7,7 +8,7 @@ import { AgentError, type AgentTuple } from "../agent/types.js"
 export type EditorLocation = { tmux: { socket: string; pane: string; session: string | null; window: number | null } | null; nvim: string }
 export type AgentView = EditorLocation & { focused: boolean }
 export function parseEditorLocation(raw: unknown): EditorLocation | null {
-  const abs = (value: unknown): value is string => typeof value === "string" && value.startsWith("/")
+  const abs = (value: unknown): value is string => { try { absolutePath(value); return true } catch { return false } }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const value = raw as Record<string, unknown>
   if (!abs(value.nvim)) return null

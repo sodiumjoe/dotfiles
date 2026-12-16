@@ -65,4 +65,6 @@ test("a row without views parses with an empty list and keeps only valid views",
   assert.deepEqual(parseRosterRow({ ...base, live }).live!.views, [])
   const views = [{ nvim: "/x", tmux: null, focused: false }, { bad: true }, { nvim: "/y", tmux: { socket: "/s", pane: "12", session: null, window: null }, focused: true }]
   assert.deepEqual(parseRosterRow({ ...base, live: { ...live, views } }).live!.views, [{ nvim: "/x", tmux: null, focused: false }])
+  const unsafe = [{ nvim: "/x/../etc/y", tmux: null, focused: false }, { nvim: "/x\ny", tmux: null, focused: false }, { nvim: "/x", tmux: { socket: "/s/../t", pane: "%1", session: null, window: null }, focused: false }]
+  assert.deepEqual(parseRosterRow({ ...base, live: { ...live, views: unsafe } }).live!.views, [])
 })
