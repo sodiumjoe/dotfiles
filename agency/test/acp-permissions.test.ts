@@ -121,11 +121,6 @@ test("focus survives a reattach and counts a session focused before it was bound
   await focusCount(a, sessionId, 1)
   await f.verifyZeroSurvivors()
 })
-test("the agency/permission_dialogs request answers enabled so an editor that has not reloaded skips its own notification", async t => {
-  const f = await liveHandlerFixture(t), a = await f.connect()
-  await a.request("initialize", { protocolVersion: 1 })
-  assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: true })
-})
 for (const dialogOnly of [false, true]) test("a Handler with dialogs" + (dialogOnly ? " and no attention notifier" : "") + " shows one for an unfocused session's request and its answer decides the request", async t => {
   const f = await liveHandlerFixture(t, { permissionDialogs: true, dialogOnly }), a = await f.connect()
   const lines = async (file: string) => (await readFile(join(f.root, file), "utf8").catch(() => "")).split("\n").filter(Boolean).map(line => JSON.parse(line))

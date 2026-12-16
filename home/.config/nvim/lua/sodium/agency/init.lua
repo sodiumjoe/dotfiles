@@ -436,5 +436,4 @@ function M.notify_agent(reason, always)
         },
     })
 end
-function M.notify_permission() end
 return M
