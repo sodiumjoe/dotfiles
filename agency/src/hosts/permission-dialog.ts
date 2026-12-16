@@ -6,7 +6,7 @@ export type DialogHandle = { result: Promise<number | null>; close(): void }
 
 export const DIALOG_SCRIPT = `ObjC.import("Foundation")
 ObjC.import("AppKit")
-const MARGIN = 20, GAP = 8, WIDTH = 480, MIN_BUTTON = 80, MAX_BODY = 300, MAX_STACK = 420, ABORT = 100
+const MARGIN = 20, GAP = 8, WIDTH = 480, MIN_BUTTON = 80, MAX_BODY = 300, MAX_STACK = 420, ABORT = 0
 const MODIFIERS = Number($.NSEventModifierFlagCommand) | Number($.NSEventModifierFlagControl) | Number($.NSEventModifierFlagOption)
 let count = 0
 let target = null

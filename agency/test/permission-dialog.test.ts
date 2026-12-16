@@ -169,7 +169,7 @@ test("a ten-button dialog accepts 10 and rejects 11", async () => {
   await assert.rejects(outside.result)
 })
 
-test("the script's keys pick buttons 1 to 9 and only up to the button count", () => {
+test("the script's keys pick buttons 1 to 9 and only up to the button count, and Escape stops outside the button tags", () => {
   const subclasses = new Map<string, Record<string, { implementation(...args: unknown[]): unknown }>>(), stops: number[] = []
   const context = createContext({ ObjC: { import() {}, registerSubclass(spec: { name: string; methods: Record<string, { implementation(...args: unknown[]): unknown }> }) { subclasses.set(spec.name, spec.methods) } },
     $: { NSEventModifierFlagCommand: 1 << 20, NSEventModifierFlagControl: 1 << 18, NSEventModifierFlagOption: 1 << 19, NSApplication: { sharedApplication: { stopModalWithCode(code: number) { stops.push(code) } } } } })
@@ -179,8 +179,10 @@ test("the script's keys pick buttons 1 to 9 and only up to the button count", ()
     return subclasses.get("AgencyDialogKeys")!["performKeyEquivalent:"]!.implementation({ modifierFlags: 0, charactersIgnoringModifiers: { js: key } })
   }
   assert.deepEqual(["1", "9", "0"].map(key => press(key, 12)), [true, true, false])
-  assert.deepEqual(["3", "4"].map(key => press(key, 3)), [true, false])
-  assert.deepEqual(stops, [1, 9, 3])
+  assert.deepEqual(["3", "4", "\u001b"].map(key => press(key, 3)), [true, false, true])
+  assert.deepEqual(stops.slice(0, 3), [1, 9, 3])
+  assert.equal(stops.length, 4)
+  assert.ok(stops[3]! < 1, "Escape stops with a code outside the button tags 1..n")
 })
 
 type Fake = { kind: string; frame: { origin: { x: number; y: number }; size: { width: number; height: number } }; subviews: Fake[]; documentView?: Fake; scrolled?: { x: number; y: number }; title?: string; string?: string }
