@@ -30,7 +30,7 @@ export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObjec
   return { jsonrpc: "2.0", id: requestId, error: { code: -32000, message: failure.message, data: { agency: failure } } }
 }
 
-export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject>; dialogsEnabled?(): Promise<boolean> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
+export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
   const { core } = input, bindings = new Map<string, Binding>(), pending = new Map<RpcId, symbol>(), loads = new Map<string, symbol>()
   let initialized = false, closed = false, prompts = false, messagePrompts = false
   const send = (frame: JsonObject): void => { if (!closed) input.send(frame) }
@@ -160,7 +160,6 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       if (!input.naming) throw new RequestError("UNAVAILABLE", "names are unavailable")
       return json({ state: "named", agent: await input.naming.name({ target: agentId, name }) })
     }
-    if (method === "agency/permission_dialogs") return { enabled: input.dialogsEnabled ? await input.dialogsEnabled() === true : false }
     if (method === "agency/approvals") return json(await remote().approvals())
     if (method === "agency/decide") {
       const ref = checked(() => parsePermissionRef(params.ref))

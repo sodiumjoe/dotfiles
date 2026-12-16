@@ -121,17 +121,11 @@ test("focus survives a reattach and counts a session focused before it was bound
   await focusCount(a, sessionId, 1)
   await f.verifyZeroSurvivors()
 })
-test("the agency/permission_dialogs request answers false on a Handler without dialogs", async t => {
-  const f = await liveHandlerFixture(t), a = await f.connect()
-  await a.request("initialize", { protocolVersion: 1 })
-  assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: false })
-})
 test("a Handler with dialogs shows one for an unfocused session's request and its answer decides the request", async t => {
   const f = await liveHandlerFixture(t, { permissionDialogs: true }), a = await f.connect()
   const lines = async (file: string) => (await readFile(join(f.root, file), "utf8").catch(() => "")).split("\n").filter(Boolean).map(line => JSON.parse(line))
   await writeDialogSetting(f.paths.persistentRoot, true)
   await a.request("initialize", { protocolVersion: 1 })
-  assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: true })
   const s = await a.request("session/new", { cwd: f.workspace, mcpServers: [] }), sessionId = String(s.sessionId)
   const pending = a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "permission" }] })
   await a.next("session/request_permission")

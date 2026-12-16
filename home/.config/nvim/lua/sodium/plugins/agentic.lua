@@ -556,10 +556,6 @@ return {
             notify_agent("is waiting for input")
         end
 
-        local function notify_agent_permission_request(payload)
-            require("sodium.agency").notify_permission(payload and payload.session_id)
-        end
-
         local providers = {
             agency = {
                 name = "Agency",
@@ -619,7 +615,6 @@ exec agy acp]],
             },
             hooks = {
                 on_response_complete = notify_agent_response_complete,
-                on_request_permission = notify_agent_permission_request,
             },
         })
 

@@ -99,7 +99,7 @@ describe("Agency live rendering", function()
         assert.is_true(text:find("before tool", 1, true) < text:find("Tool", 1, true))
     end)
 
-    it("notifies when an Agency session asks for permission", function()
+    it("does not notify when an Agency session asks for permission", function()
         local home, saved = vim.fn.tempname(), vim.env.HOME
         local record = home .. "/record"
         vim.fn.mkdir(home .. "/.claude/hooks", "p")
@@ -113,8 +113,13 @@ describe("Agency live rendering", function()
                 _meta = { agency = { version = 1, binding = vim.deepcopy(f.manager._agency_binding) } },
             } })
             f.flush()
-            assert.is_true(vim.wait(3000, function() return vim.fn.filereadable(record) == 1 and #vim.fn.readfile(record) > 0 end, 20))
-            assert.are.equal("Agent|needs permission", vim.fn.readfile(record)[1])
+            for _, frame in ipairs(f.frames) do
+                if frame.method == "agency/permission_dialogs" then
+                    f.client:_handle_message({ id = frame.id, error = { code = -32601, message = "Method not found" } })
+                end
+            end
+            f.flush()
+            assert.is_false(vim.wait(500, function() return vim.fn.filereadable(record) == 1 end, 20))
         end)
         vim.env.HOME = saved
         vim.fn.delete(home, "rf")

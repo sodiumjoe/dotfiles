@@ -432,7 +432,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     }
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...(dialogs ? { dialogsEnabled: () => readDialogSetting(options.paths.persistentRoot) } : {}), ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }
