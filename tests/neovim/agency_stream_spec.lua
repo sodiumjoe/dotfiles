@@ -113,12 +113,6 @@ describe("Agency live rendering", function()
                 _meta = { agency = { version = 1, binding = vim.deepcopy(f.manager._agency_binding) } },
             } })
             f.flush()
-            for _, frame in ipairs(f.frames) do
-                if frame.method == "agency/permission_dialogs" then
-                    f.client:_handle_message({ id = frame.id, error = { code = -32601, message = "Method not found" } })
-                end
-            end
-            f.flush()
             assert.is_false(vim.wait(500, function() return vim.fn.filereadable(record) == 1 end, 20))
         end)
         vim.env.HOME = saved

@@ -160,6 +160,7 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       if (!input.naming) throw new RequestError("UNAVAILABLE", "names are unavailable")
       return json({ state: "named", agent: await input.naming.name({ target: agentId, name }) })
     }
+    if (method === "agency/permission_dialogs") return { enabled: true }
     if (method === "agency/approvals") return json(await remote().approvals())
     if (method === "agency/decide") {
       const ref = checked(() => parsePermissionRef(params.ref))
