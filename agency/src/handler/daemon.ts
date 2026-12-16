@@ -412,22 +412,27 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       }
     })()
     const remoteRequests = createRemoteRequests({ hostId: options.paths.hostKey, hosts: () => remoteHosts.hosts(), request: (route, signal, timeoutMs) => hosts.request(route, signal, timeoutMs) })
-    if (options.attentionNotify) {
-      const notifier = createAttentionNotifier({ notify: options.attentionNotify }), localCore = core
-      const attentionHosts = (): AttentionHost[] => [{ hostId: options.paths.hostKey, label: "this laptop", agents: localCore.liveRows() },
-        ...remoteHosts.hosts().map(host => ({ hostId: host.hostId, label: host.name ?? host.hostname.split(".")[0]!, agents: host.agents }))]
-      if (options.permissionDialog) controller = createDialogController({ rows: attentionHosts, localHostId: options.paths.hostKey, approvals: () => remoteRequests.approvals(), decide: (ref, optionId) => remoteRequests.decide(ref, optionId), drawnIn: ref => coordinator?.drawnIn(ref) ?? [],
-        show: options.permissionDialog, notify: options.attentionNotify, enabled: () => readDialogSetting(options.paths.persistentRoot), log: event => events.append(event) })
-      const observe = (): void => { try { notifier.observe(attentionHosts()) } catch {} }
+    const attentionCore = core, notify = options.attentionNotify
+    const attentionHosts = (): AttentionHost[] => [{ hostId: options.paths.hostKey, label: "this laptop", agents: attentionCore.liveRows() },
+      ...remoteHosts.hosts().map(host => ({ hostId: host.hostId, label: host.name ?? host.hostname.split(".")[0]!, agents: host.agents }))]
+    const dialogs = controller = options.permissionDialog ? createDialogController({
+      rows: attentionHosts, localHostId: options.paths.hostKey,
+      approvals: () => remoteRequests.approvals(), decide: (ref, optionId) => remoteRequests.decide(ref, optionId), drawnIn: ref => coordinator?.drawnIn(ref) ?? [],
+      show: options.permissionDialog, notify: notify ?? (() => {}),
+      enabled: () => readDialogSetting(options.paths.persistentRoot), log: event => events.append(event),
+    }) : undefined
+    const notifier = notify ? createAttentionNotifier({ notify }) : undefined
+    if (dialogs || notifier) {
+      const observe = (): void => { try { notifier?.observe(attentionHosts()) } catch {} }
       attentionTimer = setInterval(() => {
-        if (!controller) return observe()
-        controller.tick().then(on => { if (!on) observe() }, observe)
+        if (!dialogs) return observe()
+        dialogs.tick().then(on => { if (!on) observe() }, observe)
       }, 2000)
       attentionTimer.unref()
     }
     const liveCore = core
     acpServer = await startAcpServer({ socketPath: acpSocketPath(options.paths), handlerGeneration: options.generation, onError: rejectClosed,
-      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...(options.permissionDialog ? { dialogsEnabled: () => readDialogSetting(options.paths.persistentRoot) } : {}), ...connection }) })
+      router: connection => createLiveRouter({ core: liveCore, remotes: () => servedNames.remotes(), requests: remoteRequests, hostId: options.paths.hostKey, offers, naming: servedNaming, decideChild, ...(dialogs ? { dialogsEnabled: () => readDialogSetting(options.paths.persistentRoot) } : {}), ...connection }) })
     if (termination || closing) await acpServer.close()
     checkStartup()
     current = { ...current, phase: "ready", reconciliation: { classified: 0, total: 0, quarantined: 0 } }

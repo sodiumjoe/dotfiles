@@ -1,9 +1,13 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 import { randomUUID } from "node:crypto"
+import { readFile, writeFile } from "node:fs/promises"
+import { join } from "node:path"
 import { createPermissionBroker } from "../src/acp/permissions.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import { liveHandlerFixture } from "./live-support.js"
+import { until } from "./control-support.js"
+import { writeDialogSetting } from "../src/hosts/dialog-setting.js"
 
 const selected = (optionId: string): JsonObject => ({ outcome: { outcome: "selected", optionId } })
 const frames = async (f: Awaited<ReturnType<typeof liveHandlerFixture>>) => (await f.providerRequests("codex-acp")) as JsonObject[]
@@ -121,4 +125,24 @@ test("the agency/permission_dialogs request answers false on a Handler without d
   const f = await liveHandlerFixture(t), a = await f.connect()
   await a.request("initialize", { protocolVersion: 1 })
   assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: false })
+})
+test("a Handler with dialogs shows one for an unfocused session's request and its answer decides the request", async t => {
+  const f = await liveHandlerFixture(t, { permissionDialogs: true }), a = await f.connect()
+  const lines = async (file: string) => (await readFile(join(f.root, file), "utf8").catch(() => "")).split("\n").filter(Boolean).map(line => JSON.parse(line))
+  await writeDialogSetting(f.paths.persistentRoot, true)
+  await a.request("initialize", { protocolVersion: 1 })
+  assert.deepEqual(await a.request("agency/permission_dialogs", {}), { enabled: true })
+  const s = await a.request("session/new", { cwd: f.workspace, mcpServers: [] }), sessionId = String(s.sessionId)
+  const pending = a.request("session/prompt", { sessionId, prompt: [{ type: "text", text: "permission" }] })
+  await a.next("session/request_permission")
+  const shown = await until(async () => { const value = await lines("dialogs.jsonl"); return value.length ? value : undefined }, 15000)
+  assert.equal(shown.length, 1)
+  assert.equal(shown[0].title, "Agency · permission on this laptop")
+  assert.deepEqual(shown[0].buttons, ["1  Allow", "2  Reject"])
+  await writeFile(join(f.root, "dialog-answer-1"), "1", { mode: 0o600 })
+  assert.equal((await pending).stopReason, "end_turn")
+  assert.deepEqual((await frames(f)).filter(frame => (frame.result as JsonObject | undefined)?.outcome).map(frame => frame.result), [selected("allow-once")])
+  assert.deepEqual((await f.events()).filter(event => String(event.type).startsWith("permission_dialog_")).map(event => event.type), ["permission_dialog_shown", "permission_dialog_answered"])
+  assert.deepEqual(await lines("notifies.jsonl"), [])
+  await f.verifyZeroSurvivors()
 })

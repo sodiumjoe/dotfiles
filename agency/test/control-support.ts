@@ -50,7 +50,7 @@ export async function shutdownFixtureHandler(current: { generation: string; proc
   await owner.absent()
 }
 
-export type ControlFixtureConfig = { paths: PlatformPaths; delegationRoots?: string[]; ownershipCheckMs?: number }
+export type ControlFixtureConfig = { paths: PlatformPaths; delegationRoots?: string[]; ownershipCheckMs?: number; permissionDialogs?: boolean }
 
 let fixtureBatchFailure: Error | undefined
 export function assertFixtureBatchHealthy(): void {

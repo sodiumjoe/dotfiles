@@ -19,10 +19,10 @@ import { createAcpPeer, type AcpPeer } from "./acp-peer.js"
 
 export type StartInput = Partial<Extract<LiveOperation, { op: "start" }>>
 
-export async function liveHandlerFixture(t: TestContext, options: { delegationRoots?: string[]; ownershipCheckMs?: number } = {}) {
+export async function liveHandlerFixture(t: TestContext, options: { delegationRoots?: string[]; ownershipCheckMs?: number; permissionDialogs?: boolean } = {}) {
   const homes = await mkdtemp(join(tmpdir(), "agency-homes-"))
   t.after(() => rm(homes, { recursive: true, force: true }))
-  const f = await controlFixture(t, { ...(options.delegationRoots ? { delegationRoots: options.delegationRoots } : {}), ...(options.ownershipCheckMs ? { ownershipCheckMs: options.ownershipCheckMs } : {}) }, fileURLToPath(new URL("./fixtures/live-handler.js", import.meta.url)), { CODEX_HOME: join(homes, "codex"), CLAUDE_CONFIG_DIR: join(homes, "claude") })
+  const f = await controlFixture(t, { ...(options.delegationRoots ? { delegationRoots: options.delegationRoots } : {}), ...(options.ownershipCheckMs ? { ownershipCheckMs: options.ownershipCheckMs } : {}), ...(options.permissionDialogs ? { permissionDialogs: true } : {}) }, fileURLToPath(new URL("./fixtures/live-handler.js", import.meta.url)), { CODEX_HOME: join(homes, "codex"), CLAUDE_CONFIG_DIR: join(homes, "claude") })
   const workspace = join(f.root, "workspace"), otherWorkspace = join(f.root, "other-workspace")
   await mkdir(workspace, { mode: 0o700 }); await mkdir(otherWorkspace, { mode: 0o700 })
   const profiles: ProviderProfile[] = []
