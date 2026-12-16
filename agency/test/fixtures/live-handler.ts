@@ -15,7 +15,7 @@ import type { DialogContent, DialogHandle } from "../../src/hosts/permission-dia
 
 const spawnFixture = await fixtureSpawner()
 process.umask(0o077)
-const config = JSON.parse(await readFile(process.argv[2]!, "utf8")) as { paths: PlatformPaths; delegationRoots?: string[]; ownershipCheckMs?: number; permissionDialogs?: boolean }
+const config = JSON.parse(await readFile(process.argv[2]!, "utf8")) as { paths: PlatformPaths; delegationRoots?: string[]; ownershipCheckMs?: number; permissionDialogs?: boolean; dialogOnly?: boolean }
 const root = dirname(config.paths.runtimeRoot)
 const contract: LaunchContract = {
   id: "fixture-v1", sessionLoad: true, providerId: "codex-acp", adapterPackage: "@agentclientprotocol/codex-acp", adapterVersion: "1.0.0",
@@ -29,11 +29,11 @@ const fakeDialog = (content: DialogContent): DialogHandle => {
   record("dialogs.jsonl", content)
   let settle!: (value: number | null) => void
   const result = new Promise<number | null>(resolve => { settle = resolve })
-  const timer = setInterval(() => { void readFile(join(root, "dialog-answer-" + n), "utf8").then(text => { clearInterval(timer); settle(text === "" ? null : Number(text)) }, () => {}) }, 20)
+  const timer = setInterval(() => { void readFile(join(root, "dialog-answer-" + n), "utf8").then(text => { if (text === "") return; clearInterval(timer); settle(/^\d+$/.test(text) ? Number(text) : null) }, () => {}) }, 20)
   timer.unref()
   return { result, close() { clearInterval(timer); record("dialogs-closed.jsonl", n); settle(null) } }
 }
-const dialogOptions = config.permissionDialogs ? { permissionDialog: fakeDialog, attentionNotify: (title: string, message: string) => record("notifies.jsonl", { title, message }) } : {}
+const dialogOptions = config.permissionDialogs ? { permissionDialog: fakeDialog, ...(config.dialogOnly ? {} : { attentionNotify: (title: string, message: string) => record("notifies.jsonl", { title, message }) }) } : {}
 const unverifiedCleanup = (owner: ReturnType<typeof createAgentProcess>): ReturnType<typeof createAgentProcess> => new Proxy(owner, { get: (target, key) => key === "cleanup" ? async () => { await target.cleanup(); if (await readFile(join(root, "unverified-cleanup")).then(() => true, () => false)) throw new AgentError("CLEANUP_UNVERIFIED") } : Reflect.get(target, key) })
 try {
   await runHandler({ paths: config.paths, ...(config.delegationRoots ? { delegationRoots: config.delegationRoots } : {}), ...(config.ownershipCheckMs ? { ownershipCheckMs: config.ownershipCheckMs } : {}), ...dialogOptions, adapter: process.platform === "darwin" ? createDarwinAdapter() : createLinuxAdapter(), recordPath: process.env.AGENCY_HANDLER_RECORD!, generation: process.env.AGENCY_HANDLER_GENERATION!,

@@ -121,8 +121,8 @@ test("focus survives a reattach and counts a session focused before it was bound
   await focusCount(a, sessionId, 1)
   await f.verifyZeroSurvivors()
 })
-test("a Handler with dialogs shows one for an unfocused session's request and its answer decides the request", async t => {
-  const f = await liveHandlerFixture(t, { permissionDialogs: true }), a = await f.connect()
+for (const dialogOnly of [false, true]) test("a Handler with dialogs" + (dialogOnly ? " and no attention notifier" : "") + " shows one for an unfocused session's request and its answer decides the request", async t => {
+  const f = await liveHandlerFixture(t, { permissionDialogs: true, dialogOnly }), a = await f.connect()
   const lines = async (file: string) => (await readFile(join(f.root, file), "utf8").catch(() => "")).split("\n").filter(Boolean).map(line => JSON.parse(line))
   await writeDialogSetting(f.paths.persistentRoot, true)
   await a.request("initialize", { protocolVersion: 1 })
