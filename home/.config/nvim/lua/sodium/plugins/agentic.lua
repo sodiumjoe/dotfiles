@@ -706,6 +706,14 @@ exec agy acp]],
             desc = "Agency active agents",
         },
         {
+            "<leader>aj",
+            function()
+                require("sodium.agency").switch()
+            end,
+            mode = { "n" },
+            desc = "Agency jump to session",
+        },
+        {
             "<leader>as",
             function()
                 require("sodium.agency").stop()

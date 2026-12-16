@@ -7,7 +7,8 @@ local failure, tuple = Control.failure, Control.target
 function M.commands(api)
     local commands = { AgencyPermissions = { "permissions", 0 }, Agency = { "roster", 0 }, AgencyCurrent = { "current", 0 }, AgencyNew = { "new", 0 },
         AgencyOpen = { "open", 0 }, AgencyAttach = { "attach", 1 }, AgencyRestore = { "restore", 1 },
-        AgencySettings = { "settings", 0 }, AgencyDetach = { "detach", 0 }, AgencyCancel = { "cancel", 0 }, AgencyStop = { "stop", 0 }, AgencyInspect = { "inspect_delivery", 0 } }
+        AgencySettings = { "settings", 0 }, AgencyDetach = { "detach", 0 }, AgencyCancel = { "cancel", 0 }, AgencyStop = { "stop", 0 }, AgencyInspect = { "inspect_delivery", 0 },
+        AgencySwitch = { "switch", 0 } }
     for name, spec in pairs(commands) do
         vim.api.nvim_create_user_command(name, function(args)
             if spec[2] == 1 then api[spec[1]](args.args) else api[spec[1]]() end
@@ -140,6 +141,32 @@ function M.setup(deps)
         ;(deps.request or Roster.request)("agency/remotes", vim.empty_dict(), function(err, envelope)
             if err then callback(err); return end
             callback(nil, Roster.hosts(envelope.result))
+        end, { timeout_ms = 10000 })
+    end
+    function api.sessions(callback)
+        local request = deps.request or require("sodium.agency.roster").request
+        local pending, failed, local_rows, hosts, remotes_error = 2, nil, nil, {}, nil
+        local function live(row) return type(row) == "table" and row.live ~= nil and row.live ~= vim.NIL end
+        local function done()
+            pending = pending - 1
+            if pending > 0 then return end
+            if failed then callback(failed); return end
+            callback(nil, { local_rows = local_rows, hosts = hosts, remotes_error = remotes_error })
+        end
+        request("agency/roster", { active = true }, function(err, envelope)
+            if err then failed = err else local_rows = vim.tbl_filter(live, envelope.result.agents) end
+            done()
+        end, { timeout_ms = 10000 })
+        request("agency/remotes", vim.empty_dict(), function(err, envelope)
+            if err then remotes_error = err
+            else
+                for _, host in ipairs(envelope.result.hosts) do
+                    local copy = vim.tbl_extend("force", {}, host)
+                    copy.agents = type(host.agents) == "table" and vim.tbl_filter(live, host.agents) or {}
+                    hosts[#hosts + 1] = copy
+                end
+            end
+            done()
         end, { timeout_ms = 10000 })
     end
     function api.excerpt(excerpt, callback)
@@ -303,6 +330,10 @@ function M.setup(deps)
         end, { cwd = row and row.record.definition.cwd or snapshot.cwd })
     end
     function api.roster() epoch = epoch + 1; return require("sodium.agency.picker").open(api) end
+    function api.switch()
+        epoch = epoch + 1
+        return require("sodium.agency.switcher").open(api, { switch = deps.switch or function() api.notify("Switching to a session is not available yet") end })
+    end
     function api.inspect_delivery() operations.inspect_pending(function(err, result) report(err); api.notify(vim.inspect(result)) end) end
     local function with_context(captured, kind)
         local function add(err, manager)
@@ -419,7 +450,7 @@ function M.setup(deps)
     return api
 end
 
-for _, name in ipairs({ "current", "new", "settings", "open", "attach", "restore", "detach", "cancel", "stop", "roster",
+for _, name in ipairs({ "current", "new", "settings", "open", "attach", "restore", "detach", "cancel", "stop", "roster", "switch",
     "add_context", "add_diagnostics", "submit_text" }) do M[name] = function(...) return M.setup()[name](...) end end
 function M.view_for_buffer(buf) return controller and controller.view_for_buffer(buf) end
 function M.notify_agent(reason, always)
