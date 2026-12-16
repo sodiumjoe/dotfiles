@@ -416,7 +416,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
       const notifier = createAttentionNotifier({ notify: options.attentionNotify }), localCore = core
       const attentionHosts = (): AttentionHost[] => [{ hostId: options.paths.hostKey, label: "this laptop", agents: localCore.liveRows() },
         ...remoteHosts.hosts().map(host => ({ hostId: host.hostId, label: host.name ?? host.hostname.split(".")[0]!, agents: host.agents }))]
-      if (options.permissionDialog) controller = createDialogController({ rows: attentionHosts, approvals: () => remoteRequests.approvals(), decide: (ref, optionId) => remoteRequests.decide(ref, optionId), drawnIn: ref => coordinator?.drawnIn(ref) ?? [],
+      if (options.permissionDialog) controller = createDialogController({ rows: attentionHosts, localHostId: options.paths.hostKey, approvals: () => remoteRequests.approvals(), decide: (ref, optionId) => remoteRequests.decide(ref, optionId), drawnIn: ref => coordinator?.drawnIn(ref) ?? [],
         show: options.permissionDialog, notify: options.attentionNotify, enabled: () => readDialogSetting(options.paths.persistentRoot), log: event => events.append(event) })
       const observe = (): void => { try { notifier.observe(attentionHosts()) } catch {} }
       attentionTimer = setInterval(() => {

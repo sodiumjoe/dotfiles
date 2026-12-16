@@ -53,6 +53,7 @@ function harness() {
   let fetches = 0
   const controller = createDialogController({
     rows: () => state.hosts,
+    localHostId: laptop,
     approvals: async (): Promise<Approvals> => {
       fetches++
       const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : reply === "offline" ? { hostId, state: "unavailable", code: "OFFLINE", message: "host is offline" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: state.receipts.get(hostId) ?? [] } })
@@ -162,10 +163,11 @@ test("a host change refetches and replaces a dialog whose request was answered a
 
 test("focus-steal hold keeps a focused session dialog-free while another dialog is up", async () => {
   const h = harness()
-  h.agents(devbox, row(X, 1), row(Y, 1, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  h.state.hosts.push({ hostId: laptop, label: "this laptop", agents: [row(Y, 1, 1)] })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)]); h.reply(laptop, [offer(laptop, Y, 2)])
   await h.tick()
   assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2"])
-  h.agents(devbox, row(X, 1), row(Y, 1, 0))
+  h.agents(laptop, row(Y, 1, 0))
   await h.tick()
   await h.settle(h.shows[0]!, 1)
   h.state.clock = 1499
@@ -173,7 +175,7 @@ test("focus-steal hold keeps a focused session dialog-free while another dialog 
   assert.equal(h.shows.length, 1)
   h.state.clock = 1500
   await h.tick()
-  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on this laptop"])
 })
 
 test("returning to the session closes its dialog during the hold", async () => {
@@ -183,6 +185,71 @@ test("returning to the session closes its dialog during the hold", async () => {
   h.agents(devbox, row(X, 1, 1), row(Y, 1, 0))
   await h.tick()
   assert.equal(h.shows[0]!.closed, 1)
+  assert.equal(h.shows.length, 1)
+})
+
+function focusAfterOpen(yHost: string) {
+  const h = harness()
+  if (yHost === laptop) h.state.hosts.push({ hostId: laptop, label: "this laptop", agents: [] })
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)]); h.reply(laptop, [])
+  return h
+}
+async function stealFocus(h: ReturnType<typeof harness>, yHost: string) {
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  const others = yHost === devbox ? [row(X, 1)] : []
+  h.agents(yHost, ...others, row(Y, 0, 1))
+  await h.tick()
+  h.agents(yHost, ...others, row(Y, 1, 1)); h.reply(yHost, yHost === devbox ? [offer(devbox, X, 1), offer(devbox, Y, 2)] : [offer(laptop, Y, 2)])
+  await h.tick()
+  h.agents(yHost, ...others, row(Y, 1, 0))
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.reply(devbox, yHost === devbox ? [offer(devbox, Y, 2)] : [])
+  h.agents(devbox, ...(yHost === devbox ? [row(X, 0), row(Y, 1, 0)] : [row(X, 0)]))
+  await h.settle(h.shows[0]!, 1)
+}
+
+test("an agent focused only after a dialog opened is held when that dialog closes", async () => {
+  const h = focusAfterOpen(laptop)
+  await stealFocus(h, laptop)
+  h.state.clock = 1000
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.state.clock = 1500
+  await h.tick()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on this laptop"])
+})
+
+test("a remote agent stays held after the dialog closes until its host reports again", async () => {
+  const h = focusAfterOpen(devbox)
+  await stealFocus(h, devbox)
+  h.state.clock = 3000
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.controller.changed(devbox); await flush()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
+  const quiet = focusAfterOpen(devbox)
+  await stealFocus(quiet, devbox)
+  quiet.state.clock = 4999
+  await quiet.tick()
+  assert.equal(quiet.shows.length, 1)
+  quiet.state.clock = 5000
+  await quiet.tick()
+  assert.equal(quiet.shows.length, 2)
+})
+
+test("a remote agent that regains focus after the dialog closes never gets a dialog", async () => {
+  const h = focusAfterOpen(devbox)
+  await stealFocus(h, devbox)
+  h.state.clock = 2000
+  await h.tick()
+  assert.equal(h.shows.length, 1)
+  h.agents(devbox, row(X, 0), row(Y, 1, 1))
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.shows.length, 1)
+  h.state.clock = 10000
+  await h.tick()
   assert.equal(h.shows.length, 1)
 })
 
