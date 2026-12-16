@@ -40,7 +40,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   const now = input.now ?? Date.now
   const dismissed = new Set<string>(), failed = new Set<string>(), notified = new Set<string>(), decided = new Set<string>(), waited = new Set<string>()
   const firstSeen = new Map<string, number>(), behind = new Map<string, number>()
-  let cache = new Map<string, Item[]>(), answered = new Set<string>(), held = new Map<string, string>(), reported = new Set<string>(), open: Open | null = null, closedAt = -Infinity
+  let cache = new Map<string, Item[]>(), answered = new Set<string>(), held = new Map<string, string>(), open: Open | null = null, closedAt = -Infinity
   let dirty = true, signature = "", stopped = false, again = false, running: Promise<boolean> | null = null
   const announce = (message: string) => { try { input.notify("Agency", message) } catch {} }
   const excluded = (key: string) => dismissed.has(key) || failed.has(key) || notified.has(key) || decided.has(key)
@@ -48,15 +48,15 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   function view(): View {
     const agents = new Map<string, Agent>()
     for (const host of input.rows()) for (const row of host.agents) agents.set(agentKey(host.hostId, row.agentId), { host, row })
-    const at = now(), since = at - closedAt, holding = open !== null, fresh = new Set(reported)
+    const at = now(), since = at - closedAt, holding = open !== null
     const live = (key: string) => (agents.get(key)?.row.live?.focusedEditors ?? 0) > 0
     if (holding) for (const [key, { host }] of agents) if (live(key)) held.set(key, host.hostId)
-    const holds = (hostId: string | undefined) => hostId !== undefined && (holding || (hostId === input.localHostId ? since < HOLD_MS : !fresh.has(hostId) && since < REMOTE_HOLD_MS))
+    const holds = (hostId: string | undefined) => hostId !== undefined && (holding || since < (hostId === input.localHostId ? HOLD_MS : REMOTE_HOLD_MS))
     return { agents, at, focused: key => live(key) || holds(held.get(key)) }
   }
   function release(entry: Open) {
     if (open !== entry) return
-    open = null; closedAt = now(); reported = new Set(); dirty = true
+    open = null; closedAt = now(); dirty = true
   }
   function note(ref: PermissionRef, type: string, fields: Record<string, unknown>) {
     try { input.log?.({ type, hostId: ref.hostId, agentId: ref.target.agentId, ...fields }) } catch {}
@@ -181,7 +181,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   }
   return {
     tick,
-    changed(hostId) { reported.add(hostId); dirty = true; void tick().catch(() => {}) },
+    changed() { dirty = true; void tick().catch(() => {}) },
     close() { stopped = true; shut("shutdown") },
   }
 }
