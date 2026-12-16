@@ -134,9 +134,8 @@ export function createDialogController(input: DialogControllerInput): DialogCont
       const state = (reply as { receipt?: { state?: unknown } } | null)?.receipt?.state
       if (state === "uncertain" || state === "claimed") note(entry.ref, "permission_dialog_outcome_unknown", { optionId, reason: state })
     }, error => {
-      suppressed.set(entry.key, "failed")
-      if (error instanceof RequestError && error.code === "UNAVAILABLE") note(entry.ref, "permission_dialog_outcome_unknown", { optionId, reason: "UNAVAILABLE" })
-      else note(entry.ref, "permission_dialog_decide_failed", { optionId, message: describe(error) })
+      if (error instanceof RequestError && error.code === "UNAVAILABLE") { suppressed.set(entry.key, "failed"); note(entry.ref, "permission_dialog_outcome_unknown", { optionId, reason: "UNAVAILABLE" }) }
+      else { suppressed.delete(entry.key); note(entry.ref, "permission_dialog_decide_failed", { optionId, message: describe(error) }) }
     }).finally(() => { dirty = true })
   }
   function present(item: Queued, v: View) {

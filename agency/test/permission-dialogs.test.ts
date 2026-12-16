@@ -342,7 +342,7 @@ test("Escape dismisses a request for good, and the next one shows", async () => 
   assert.deepEqual(h.decides, [])
 })
 
-test("a lost or failed decision is logged without a notification and is not shown again", async () => {
+test("a lost decision is logged without a notification and is not shown again", async () => {
   const h = harness()
   h.state.decideResult = ref => Promise.reject(ref.permissionId === permission(1) ? new RequestError("UNAVAILABLE", "host agency-pool-2 did not answer in time") : new RequestError("FAILED", "the provider refused the request"))
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
@@ -353,13 +353,19 @@ test("a lost or failed decision is logged without a notification and is not show
   h.controller.changed(devbox); await flush()
   await h.tick()
   assert.equal(h.shows.length, 1)
-  h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+})
+
+test("a definite decide failure shows the request's dialog again", async () => {
+  const h = harness()
+  h.state.decideResult = () => Promise.reject(new Error("the provider refused the request"))
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
   await h.tick()
-  await h.settle(h.shows[1]!, 1)
+  await h.settle(h.shows[0]!, 1)
   assert.deepEqual(h.notifies, [])
-  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_decide_failed", hostId: devbox, agentId: Y, optionId: "exit-plan-default", message: "the provider refused the request" })
+  assert.deepEqual(h.logs.filter(log => log.type === "permission_dialog_decide_failed"), [{ type: "permission_dialog_decide_failed", hostId: devbox, agentId: X, optionId: "exit-plan-default", message: "the provider refused the request" }])
   await h.tick()
   assert.equal(h.shows.length, 2)
+  assert.equal(h.logs.filter(log => log.type === "permission_dialog_decide_failed").length, 1)
 })
 
 for (const state of ["uncertain", "claimed"]) test("a receipt in state " + state + " is logged as an unknown outcome without a notification", async () => {
