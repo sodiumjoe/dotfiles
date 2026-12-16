@@ -3,6 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
+import { Script } from "node:vm"
 import { createDialogRunner, DIALOG_SCRIPT, type DialogContent, type DialogHandle } from "../src/hosts/permission-dialog.js"
 
 type Callback = (error: Error | null, stdout: string, stderr: string) => void
@@ -59,6 +60,10 @@ test("the script builds its own window instead of an NSAlert and still reads std
   assert.equal(DIALOG_SCRIPT.includes("selectable = false"), true)
   assert.equal(DIALOG_SCRIPT.includes("selectable = true"), false)
   assert.equal(DIALOG_SCRIPT.includes('"performKeyEquivalent:"'), true)
+})
+
+test("the script parses as JavaScript", () => {
+  assert.doesNotThrow(() => new Script(DIALOG_SCRIPT, { filename: "permission-dialog.js" }))
 })
 
 test("long content still goes on stdin", () => {
