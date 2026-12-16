@@ -243,3 +243,243 @@ describe("Agency session switcher", function()
         assert.are.equal(before, #Snacks.picker.get())
     end)
 end)
+
+describe("Agency session switch", function()
+    local id = control.id
+    local hostname = "qa-mydev--obs.northwest.stripe.io"
+    local list_format = "#{pane_id}\t#{@remote_host}\t#{@remote_control_path}\t#{window_activity}\t#{pane_title}"
+    local forbidden = { "prefix", "key-table", "nest", "unnest", "send-keys" }
+
+    local function local_row(opts)
+        opts = opts or {}
+        return { label = "local", agentId = id(1), title = "A", state = "waiting for input", approvals = 0, here = opts.here or false, selectable = true,
+            view = { tmux = { socket = "/private/tmp/tmux-501/default", pane = "%12", session = "main", window = 4 }, nvim = opts.nvim or "/tmp/nvim.12.sock", focused = true } }
+    end
+
+    local function devbox_row(opts)
+        opts = opts or {}
+        return { hostId = string.rep("a", 64), label = "obs", hostname = hostname, agentId = id(2), title = "B", state = "working", approvals = 0, here = false, selectable = true,
+            view = { tmux = { socket = "/tmp/tmux-1000/default", pane = "%3", session = "󰌗 ", window = 2 }, nvim = opts.nvim or "/tmp/nvim.3.sock", focused = false } }
+    end
+
+    local function panes(lines) return table.concat(lines, "\n") .. "\n" end
+    local default_panes = panes({
+        "%20\t" .. hostname .. "\t/Users/me/.ssh/cm-obs\t100\t󰌗 work",
+        "%21\t" .. hostname .. "\t/Users/me/.ssh/cm-obs\t200\t󰌗 work",
+        "%22\t" .. hostname .. "\t/Users/me/.ssh/cm-obs\t300\tzsh",
+        "%23\tother.example\t/Users/me/.ssh/cm-other\t400\t󰌗 work",
+        "%24\t" .. hostname .. "\t/Users/me/.ssh/cm-%r@%h\t500\t󰌗 work",
+        "%25\t\t\t600\t󰌗 work",
+        "%1\t\t\t700\tnvim",
+    })
+
+    local function expression(agent_id) return "luaeval('require(\"sodium.agency\").show_agent(_A)', '" .. agent_id .. "')" end
+    local function ssh(remote)
+        return { "ssh", "-n", "-S", "/Users/me/.ssh/cm-obs", "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "BatchMode=yes", hostname, remote }
+    end
+
+    local function harness(respond)
+        local h = { argvs = {}, messages = {}, shown = {} }
+        h.switch = require("sodium.agency.switch").new({
+            run = function(argv, callback)
+                h.argvs[#h.argvs + 1] = vim.deepcopy(argv)
+                local code, stdout = 0, ""
+                local answer, output
+                if respond then answer, output = respond(argv) end
+                if answer ~= nil then code, stdout = answer, output or "" end
+                if argv[1] == "tmux" and argv[2] == "list-panes" and stdout == "" and code == 0 then stdout = default_panes end
+                if (argv[1] == "nvim" or argv[1] == "ssh" and argv[#argv]:find("bin/nvim", 1, true)) and stdout == "" and code == 0 then stdout = "true\n" end
+                callback(code, stdout)
+            end,
+            notify = function(message) h.messages[#h.messages + 1] = message end,
+            show_here = function(agent_id) h.shown[#h.shown + 1] = agent_id; return true end,
+        }).switch
+        return h
+    end
+
+    local function tmux(pane)
+        return { { "tmux", "switch-client", "-t", pane }, { "tmux", "select-window", "-t", pane }, { "tmux", "select-pane", "-t", pane } }
+    end
+
+    local scenarios = {
+        ["local"] = function() local h = harness(); h.switch(local_row()); return h end,
+        here_nvim = function() local h = harness(); h.switch(local_row({ nvim = vim.v.servername })); return h end,
+        devbox = function() local h = harness(); h.switch(devbox_row()); return h end,
+        no_window = function()
+            local h = harness(function(argv) if argv[2] == "list-panes" then return 0, panes({ "%22\t" .. hostname .. "\t/Users/me/.ssh/cm-obs\t300\tzsh" }) end end)
+            h.switch(devbox_row()); return h
+        end,
+        failed_tmux = function()
+            local h = harness(function(argv) if argv[2] == "select-window" then return 1, "" end end)
+            h.switch(local_row()); return h
+        end,
+        false_show = function()
+            local h = harness(function(argv) if argv[1] == "nvim" then return 0, "false\n" end end)
+            h.switch(local_row()); return h
+        end,
+        false_devbox_show = function()
+            local h = harness(function(argv) if argv[1] == "ssh" and argv[#argv]:find("bin/nvim", 1, true) then return 0, "v:null\n" end end)
+            h.switch(devbox_row()); return h
+        end,
+        here_row = function() local h = harness(); h.switch(local_row({ here = true })); return h end,
+    }
+
+    it("switching to a local row selects its pane and shows the session", function()
+        local h = scenarios["local"]()
+        local expected = tmux("%12")
+        expected[4] = { "nvim", "--server", "/tmp/nvim.12.sock", "--remote-expr", expression(id(1)) }
+        assert.are.same(expected, h.argvs)
+        assert.are.equal("luaeval(", h.argvs[4][5]:sub(1, 8))
+        assert.are.same({}, h.messages)
+        assert.are.same({}, h.shown)
+    end)
+
+    it("a view in this Neovim is shown directly", function()
+        local h = scenarios.here_nvim()
+        assert.are.same(tmux("%12"), h.argvs)
+        assert.are.same({ id(1) }, h.shown)
+        assert.are.same({}, h.messages)
+    end)
+
+    it("switching to a devbox row goes through the laptop pane and the control connection", function()
+        local h = scenarios.devbox()
+        local expected = { { "tmux", "list-panes", "-a", "-F", list_format } }
+        vim.list_extend(expected, tmux("%21"))
+        expected[#expected + 1] = ssh([["$HOME"/bin/tmux -S '/tmp/tmux-1000/default' select-window -t '%3' \; select-pane -t '%3']])
+        expected[#expected + 1] = ssh([["$HOME"/bin/nvim --server '/tmp/nvim.3.sock' --remote-expr ]] .. "'" .. expression(id(2)):gsub("'", "'\\''") .. "'")
+        assert.are.same(expected, h.argvs)
+        assert.are.same({}, h.messages)
+        assert.are.same({}, h.shown)
+    end)
+
+    it("panes not showing the devbox are skipped", function()
+        local h = scenarios.devbox()
+        for _, argv in ipairs(h.argvs) do
+            for _, value in ipairs(argv) do
+                for _, skipped in ipairs({ "%20", "%22", "%23", "%24", "%25", "%1" }) do assert.are_not.equal(skipped, value) end
+            end
+        end
+    end)
+
+    it("the ssh command can't open a new connection", function()
+        local count = 0
+        for _, name in ipairs({ "devbox", "false_devbox_show" }) do
+            for _, argv in ipairs(scenarios[name]().argvs) do
+                if argv[1] == "ssh" then
+                    count = count + 1
+                    assert.are.same({ "ssh", "-n", "-S", "/Users/me/.ssh/cm-obs", "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "BatchMode=yes" },
+                        vim.list_slice(argv, 1, 10))
+                    assert.are.equal(12, #argv)
+                end
+            end
+        end
+        assert.are.equal(4, count)
+    end)
+
+    it("the remote command string is quoted for the remote shell", function()
+        local h = scenarios.devbox()
+        local remote_tmux, remote_nvim = h.argvs[5][12], h.argvs[6][12]
+        assert.are.equal([["$HOME"/bin/tmux -S '/tmp/tmux-1000/default' select-window -t '%3' \; select-pane -t '%3']], remote_tmux)
+        local odd = harness()
+        odd.switch(devbox_row({ nvim = "/tmp/it's here/nvim.sock" }))
+        local dir = vim.fn.tempname()
+        vim.fn.mkdir(dir .. "/bin", "p")
+        for _, name in ipairs({ "nvim", "tmux" }) do
+            vim.fn.writefile({ "#!/bin/sh", "printf '%s\\n' \"$(basename \"$0\")\"", "for arg in \"$@\"; do printf '%s\\n' \"$arg\"; done" }, dir .. "/bin/" .. name)
+            vim.fn.setfperm(dir .. "/bin/" .. name, "rwx------")
+        end
+        local function shell(remote)
+            local result = vim.system({ "sh", "-c", remote }, { text = true, env = { HOME = dir, PATH = dir .. "/bin:" .. vim.env.PATH } }):wait()
+            assert.are.equal(0, result.code)
+            return vim.split(vim.trim(result.stdout), "\n", { plain = true })
+        end
+        local ok, err = pcall(function()
+            assert.are.same({ "tmux", "-S", "/tmp/tmux-1000/default", "select-window", "-t", "%3", ";", "select-pane", "-t", "%3" }, shell(remote_tmux))
+            assert.are.same({ "nvim", "--server", "/tmp/nvim.3.sock", "--remote-expr", expression(id(2)) }, shell(remote_nvim))
+            assert.are.same({ "nvim", "--server", "/tmp/it's here/nvim.sock", "--remote-expr", expression(id(2)) }, shell(odd.argvs[6][12]))
+        end)
+        vim.fn.delete(dir, "rf")
+        assert(ok, err)
+    end)
+
+    it("no laptop window for the box notifies and stops", function()
+        local h = scenarios.no_window()
+        assert.are.same({ { "tmux", "list-panes", "-a", "-F", list_format } }, h.argvs)
+        assert.are.same({ "No open window for obs" }, h.messages)
+    end)
+
+    it("a failed tmux command notifies and stops", function()
+        local h = scenarios.failed_tmux()
+        assert.are.same(vim.list_slice(tmux("%12"), 1, 2), h.argvs)
+        assert.are.same({ "Could not switch: tmux select-window" }, h.messages)
+    end)
+
+    it("a false show result notifies but keeps the switch", function()
+        local h = scenarios.false_show()
+        assert.are.equal(4, #h.argvs)
+        assert.are.same({ "Switched, but could not show the session" }, h.messages)
+        local remote = scenarios.false_devbox_show()
+        assert.are.equal(6, #remote.argvs)
+        assert.are.same({ "Switched, but could not show the session" }, remote.messages)
+        local direct = require("sodium.agency.switch").new({ run = function(_, callback) callback(0, "") end, notify = function(message) h.messages[#h.messages + 1] = message end,
+            show_here = function() return false end })
+        h.messages = {}
+        direct.switch(local_row({ nvim = vim.v.servername }))
+        assert.are.same({ "Switched, but could not show the session" }, h.messages)
+    end)
+
+    it("picking the here row runs nothing", function()
+        local h = scenarios.here_row()
+        assert.are.same({}, h.argvs)
+        assert.are.same({}, h.messages)
+        assert.are.same({}, h.shown)
+    end)
+
+    it("an invalid location runs nothing", function()
+        local bad = {
+            function(row) row.view.tmux.pane = "%3; rm" end,
+            function(row) row.agentId = "not-a-uuid" end,
+            function(row) row.view.nvim = "relative.sock" end,
+            function(row) row.view.tmux.socket = "/tmp/a\nb" end,
+            function(row) row.hostname = "-oProxyCommand=x" end,
+        }
+        for _, mutate in ipairs(bad) do
+            local row = devbox_row()
+            mutate(row)
+            local h = harness()
+            h.switch(row)
+            assert.are.same({}, h.argvs)
+            assert.are.same({ "Could not switch: invalid session location" }, h.messages)
+        end
+    end)
+
+    it("no command changes nesting", function()
+        local total = 0
+        for _, scenario in pairs(scenarios) do
+            for _, argv in ipairs(scenario().argvs) do
+                total = total + 1
+                for _, value in ipairs(argv) do
+                    for _, word in ipairs(forbidden) do
+                        assert.is_nil(value:find("%f[%w%-]" .. vim.pesc(word) .. "%f[^%w%-]"), word .. " in " .. vim.inspect(argv))
+                    end
+                end
+            end
+        end
+        assert.is_true(total > 0)
+    end)
+
+    describe("show_agent", function()
+        local f
+        before_each(function() f = require("fixtures.agency_native").new() end)
+        after_each(function() f.close() end)
+
+        it("shows a live session by agent id", function()
+            f.manager.widget:hide()
+            assert.is_false(f.manager.widget:is_open())
+            assert.is_true(require("sodium.agency").show_agent(control.target_a.agentId))
+            assert.is_true(f.manager.widget:is_open())
+            assert.is_false(require("sodium.agency").show_agent(id(999)))
+            assert.is_false(require("sodium.agency").show_agent("not-a-uuid"))
+        end)
+    end)
+end)

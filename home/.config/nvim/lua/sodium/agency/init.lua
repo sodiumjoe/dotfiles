@@ -330,9 +330,27 @@ function M.setup(deps)
         end, { cwd = row and row.record.definition.cwd or snapshot.cwd })
     end
     function api.roster() epoch = epoch + 1; return require("sodium.agency.picker").open(api) end
+    function api.show_agent(agent_id)
+        if not Control.valid_id(agent_id) then return false end
+        local ok, agent = pcall(client)
+        local manager = ok and agent and Rebind.holder(Control.session_id(agent_id), agent)
+        if not manager or manager._agency_gone then return false end
+        epoch = epoch + 1
+        if manager._agency_unavailable == true then
+            local reattached, target = pcall(Rebind.reattach, manager, nil)
+            if not reattached or not target then return false end
+            reveal(target)
+            return true
+        end
+        local here = Registry.visible_here()
+        Registry.show_session(manager.session_key)
+        settle(nil, here)
+        return true
+    end
     function api.switch()
         epoch = epoch + 1
-        return require("sodium.agency.switcher").open(api, { switch = deps.switch or function() api.notify("Switching to a session is not available yet") end })
+        local switch = deps.switch or require("sodium.agency.switch").new({ run = deps.run, notify = api.notify, show_here = api.show_agent }).switch
+        return require("sodium.agency.switcher").open(api, { switch = switch })
     end
     function api.inspect_delivery() operations.inspect_pending(function(err, result) report(err); api.notify(vim.inspect(result)) end) end
     local function with_context(captured, kind)
@@ -450,7 +468,7 @@ function M.setup(deps)
     return api
 end
 
-for _, name in ipairs({ "current", "new", "settings", "open", "attach", "restore", "detach", "cancel", "stop", "roster", "switch",
+for _, name in ipairs({ "current", "new", "settings", "open", "attach", "restore", "detach", "cancel", "stop", "roster", "switch", "show_agent",
     "add_context", "add_diagnostics", "submit_text" }) do M[name] = function(...) return M.setup()[name](...) end end
 function M.view_for_buffer(buf) return controller and controller.view_for_buffer(buf) end
 function M.notify_agent(reason, always)
