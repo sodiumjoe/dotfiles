@@ -38,18 +38,10 @@ local function row_item(row, active)
     return item
 end
 
-local function diagnostic_item(name, message, issue, hosts, status)
+local function diagnostic_item(name, message, issue)
     local preview = { "[" .. name .. "]", message, "" }
-    if hosts then
-        for _, host in ipairs(hosts) do
-            vim.list_extend(preview, { "Host: " .. host.hostname, "Host ID: " .. host.hostId })
-            if host.code then preview[#preview + 1] = "Error: " .. host.code end
-            if host.error then preview[#preview + 1] = "Reason: " .. host.error end
-            preview[#preview + 1] = ""
-        end
-    end
     vim.list_extend(preview, vim.split(vim.inspect(issue), "\n"))
-    return { label = name, title = message, status = status or "Issue", preview = preview, issue = vim.deepcopy(issue),
+    return { label = name, title = message, status = "Issue", preview = preview, issue = vim.deepcopy(issue),
         text = table.concat({ name, message, vim.inspect(issue) }, " ") }
 end
 
@@ -103,40 +95,15 @@ function M.current(agents, callback)
     })
 end
 
-local function short(hostname)
-    local first = hostname:match("^[^.]+") or hostname
-    return vim.fn.strchars(first) > 16 and vim.fn.strcharpart(first, 0, 16) .. "…" or first
-end
-
-local function owner_item(host, row, name)
-    local record, target = row.record, Control.target(row)
-    if not target then
-        return diagnostic_item(name, "Unavailable session", row, { host })
-    end
-    local item = row_item(row)
-    item.excerpt.hostId, item.remote = host.hostId, true
-    item.id = host.hostId .. ":" .. record.definition.agentId
-    item.label = name
-    item.text = "[" .. name .. "] · " .. item.search_text .. " · " .. item.status .. " · " .. host.hostname
-    item.preview[#item.preview + 1] = "Remote: " .. name
-    vim.list_extend(item.preview, { "Host: " .. host.hostname, "Host ID: " .. host.hostId })
-    item.owner, item.view = vim.deepcopy(row), nil
-    if row.live and record.phase == "ready" and target.handlerGeneration == host.handlerGeneration then
-        item.remote_ref = { hostId = host.hostId, target = target }
-    end
-    return item
-end
-
 function M.open(controller)
     local base = "Agency active agents"
-    local closed, local_pending, published = false, true, false
-    local remote_pending = controller.read_roster and 1 or 0
-    local picker, roster, unavailable, local_generation, publication
+    local closed, local_pending = false, true
+    local picker, local_generation, publication
     local local_rows, local_error = {}, nil
-    local function progress() List.loading(picker, base, local_pending or remote_pending > 0) end
+    local function progress() List.loading(picker, base, local_pending) end
     local function render()
         progress()
-        if closed or local_pending or not picker or published and remote_pending > 0 then return end
+        if closed or local_pending or not picker then return end
         local items, diagnostics, active = {}, {}, controller.snapshot()
         for _, row in ipairs(local_rows) do
             local target = Control.target(row)
@@ -150,23 +117,6 @@ function M.open(controller)
         if local_error then
             diagnostics[#diagnostics + 1] = diagnostic_item("local", local_error.message or local_error.code or "Unavailable", local_error)
         end
-        if remote_pending == 0 and roster then
-            for _, host in ipairs(roster.hosts) do
-                local name = host.name or short(host.hostname)
-                if host.state == "unavailable" then
-                    local message = host.code == "OFFLINE" and host.since and "Offline since " .. os.date("%H:%M", math.floor(host.since / 1000))
-                        or ({ UPDATE_REQUIRED = "Update this devbox", CONNECTING = "Connecting" })[host.code] or "Unavailable"
-                    local status = ({ UPDATE_REQUIRED = "Outdated", CONNECTING = "Connecting" })[host.code] or "Offline"
-                    diagnostics[#diagnostics + 1] = diagnostic_item(name, message, host, { host }, status)
-                else
-                    for _, row in ipairs(host.agents) do
-                        local item = owner_item(host, row, name)
-                        local destination = item.issue and diagnostics or items
-                        destination[#destination + 1] = item
-                    end
-                end
-            end
-        elseif remote_pending == 0 and unavailable then diagnostics[#diagnostics + 1] = diagnostic_item("remotes", "Owner reads unavailable", { code = unavailable }) end
         List.order(items)
         vim.list_extend(items, diagnostics)
         picker._agency_label_width = 7
@@ -177,7 +127,6 @@ function M.open(controller)
         local selected = picker.list.win:valid() and picker:current()
         publication = selected and { key = selected.id or selected.text,
             pattern = picker.input.filter.pattern, search = picker.input.filter.search } or nil
-        published = true
         picker.opts.items = items
         picker:find({ refresh = true })
     end
@@ -190,30 +139,19 @@ function M.open(controller)
             render()
         end)
     end
-    local function load_owners()
-        if not controller.read_roster then return end
-        controller.read_roster(function(err, result)
-            if closed then return end
-            if err then roster, unavailable = nil, err.code
-            elseif type(result) ~= "table" or result.state ~= "roster" or type(result.hosts) ~= "table" then roster, unavailable = nil, "INVALID_PROTOCOL"
-            else roster, unavailable = result, nil end
-            remote_pending = remote_pending - 1
-            render()
-        end)
-    end
-    local function inspect(item) controller.notify(vim.inspect(item and (item.owner or item.view or item.issue))) end
+    local function inspect(item) controller.notify(vim.inspect(item and (item.view or item.issue))) end
     local function actionable(item)
-        return item and (item.remote_ref ~= nil or item.view ~= nil)
+        return item and item.view ~= nil
     end
     local function attach(p, item)
         if publication then return end
         local row = item and item.view
         if not actionable(item) then inspect(item); return end
-        if item.remote_ref or row and row.record.phase == "ready" and row.live then
-            local id, selected, ref = row and row.record.definition.agentId, vim.deepcopy(row), vim.deepcopy(item.remote_ref)
+        if row.record.phase == "ready" and row.live then
+            local id, selected = row.record.definition.agentId, vim.deepcopy(row)
             local valid = controller.selection_guard and controller.selection_guard() or function() return true end
             after_close(p, valid,
-                function() if ref then controller.enter_remote(ref) else controller.attach(id, nil, selected) end end, controller.notify)
+                function() controller.attach(id, nil, selected) end, controller.notify)
         else inspect(item) end
     end
     picker = Snacks.picker({
@@ -258,7 +196,6 @@ function M.open(controller)
     })
     progress()
     load_local()
-    load_owners()
     return picker
 end
 

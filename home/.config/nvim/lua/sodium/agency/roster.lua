@@ -71,28 +71,6 @@ validators["agency/entry"] = function(result)
 end
 M.validators = validators
 
-local codes = { connecting = "CONNECTING", offline = "OFFLINE", outdated = "UPDATE_REQUIRED" }
-
-function M.hosts(result)
-    local hosts = {}
-    for _, host in ipairs(result.hosts) do
-        if host.state == "online" then
-            local views = {}
-            for _, row in ipairs(host.agents) do
-                local view = Control.view(row)
-                view.record.definition.hostId = host.hostId
-                views[#views + 1] = view
-            end
-            hosts[#hosts + 1] = { hostId = host.hostId, hostname = host.hostname, name = type(host.name) == "string" and host.name or nil, state = "online",
-                handlerGeneration = host.handlerGeneration, agents = views }
-        else
-            hosts[#hosts + 1] = { hostId = host.hostId, hostname = host.hostname, name = type(host.name) == "string" and host.name or nil, state = "unavailable", code = codes[host.state], error = host.state == "offline" and type(host.error) == "string" and host.error or nil,
-                since = type(host.since) == "number" and host.since or nil }
-        end
-    end
-    return { state = "roster", hosts = hosts }
-end
-
 function M.request(method, params, callback, opts)
     opts = opts or {}
     local ok, cancel = pcall(function()

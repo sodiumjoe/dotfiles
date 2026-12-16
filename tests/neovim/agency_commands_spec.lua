@@ -96,27 +96,6 @@ describe("Agency native commands", function()
         assert.are.same({ agentId = "a1", turns = 4, hostId = string.rep("b", 64) }, f.request("agency/excerpt").params)
     end)
 
-    it("reads remote rosters from the Handler in the picker's host shape", function()
-        local outcome
-        api.read_roster(function(err, roster) outcome = { err = err, roster = roster } end)
-        f.flush()
-        local live = { agentId = "00000000-0000-4000-8000-000000000031", backendId = "codex-acp", cwd = "/work/b", createdAt = "2026-11-17T00:00:00.000Z",
-            title = "remote work", lastActivityAt = vim.NIL, live = { activity = "idle", handlerGeneration = "00000000-0000-4000-8000-000000000032",
-                providerGeneration = "00000000-0000-4000-8000-000000000033", model = vim.NIL, mode = vim.NIL } }
-        f.client:_handle_message({ id = f.request("agency/remotes").id, result = { hosts = {
-            { hostId = string.rep("b", 64), hostname = "beta.example", name = "beta", state = "online", handlerGeneration = live.live.handlerGeneration, agents = { live } },
-            { hostId = string.rep("c", 64), hostname = "gamma.example", name = vim.NIL, state = "offline", since = 1763349120000, handlerGeneration = vim.NIL, agents = {}, error = "BRIDGE_EOF" },
-        } } })
-        assert.is_true(vim.wait(1000, function() return outcome ~= nil end))
-        assert.is_nil(outcome.err)
-        local online, offline = outcome.roster.hosts[1], outcome.roster.hosts[2]
-        assert.are.same({ "online", live.live.handlerGeneration, 1 }, { online.state, online.handlerGeneration, #online.agents })
-        assert.are.equal(string.rep("b", 64), online.agents[1].record.definition.hostId)
-        assert.are.same({ "unavailable", "OFFLINE", 1763349120000 }, { offline.state, offline.code, offline.since })
-        assert.are.same({ "beta" }, { online.name, offline.name })
-        assert.are.equal("BRIDGE_EOF", offline.error)
-    end)
-
     local function fake_requests()
         local calls = {}
         return calls, function(method, params, callback, opts)
@@ -157,30 +136,6 @@ describe("Agency native commands", function()
         calls[1].callback(nil, { result = { state = "permissions", hosts = { { hostId = ref.hostId, state = "available", value = { hostId = ref.hostId, pending = { offer } } } }, pending = { offer } } })
         approvals.choose(ref)
         assert.are.same({ "once", "always", "reject" }, vim.tbl_map(function(option) return option.optionId end, received))
-    end)
-
-    it("enters a remote agent through the laptop Handler and explains a stale one", function()
-        local calls, request = fake_requests()
-        local notices, launched = {}, nil
-        local ref = { hostId = string.rep("b", 64), target = { agentId = "a", handlerGeneration = "h", providerGeneration = "p" } }
-        local entry = require("sodium.agency.remote").new({ request = request, uuid = function() return "c1" end, launch = function(argv) launched = argv end,
-            control_path = function() return "/tmp/cp" end, notify = function(value) notices[#notices + 1] = value end })
-        entry.enter(ref)
-        assert.are.same({ "agency/entry", { commandId = "c1", hostId = ref.hostId, target = ref.target } }, { calls[1].method, calls[1].params })
-        calls[1].callback(nil, { result = { state = "entry", receipt = { commandId = "c1", ref = ref, state = "opened", editor = { editorId = "e", session = "s", pane = "%1", tmuxSocketPath = "/t" } },
-            enrollment = { hostId = ref.hostId, hostname = "devbox.example" } } })
-        assert.are.equal("devbox.example", launched[#launched - 1])
-        entry.enter(ref)
-        calls[2].callback(nil, { result = { state = "entry", receipt = { commandId = "c1", ref = ref, state = "stale", editor = vim.NIL }, enrollment = { hostId = ref.hostId, hostname = "devbox.example" } } })
-        assert.is_truthy(notices[#notices]:find("no longer running", 1, true))
-        local count = #notices
-        for index, state in ipairs({ "uncertain", "opening" }) do
-            entry.enter(ref)
-            calls[2 + index].callback(nil, { result = { state = "entry", receipt = { commandId = "c1", ref = ref, state = state, editor = vim.NIL }, enrollment = { hostId = ref.hostId, hostname = "devbox.example" } } })
-        end
-        assert.is_truthy(notices[count + 1]:find("could not confirm", 1, true))
-        assert.is_truthy(notices[count + 2]:find("still opening", 1, true))
-        assert.is_falsy(table.concat(notices, "\n"):find("assertion", 1, true))
     end)
 
     it("names the request an older Handler does not serve", function()

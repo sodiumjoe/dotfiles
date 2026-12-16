@@ -135,14 +135,6 @@ function M.setup(deps)
     local operations = require("sodium.agency.operations").new({ request = deps.request,
         new_session = create, open = open, confirm_stop = deps.confirm_stop })
     api.operations = operations
-    api.enter_remote = deps.enter_remote or require("sodium.agency.remote").new({ client = deps.client, notify = api.notify }).enter
-    api.read_roster = deps.roster or function(callback)
-        local Roster = require("sodium.agency.roster")
-        ;(deps.request or Roster.request)("agency/remotes", vim.empty_dict(), function(err, envelope)
-            if err then callback(err); return end
-            callback(nil, Roster.hosts(envelope.result))
-        end, { timeout_ms = 10000 })
-    end
     function api.sessions(callback)
         local request = deps.request or require("sodium.agency.roster").request
         local pending, failed, local_rows, hosts, remotes_error = 2, nil, nil, {}, nil
