@@ -23,12 +23,11 @@ export type DialogControllerInput = {
 }
 export type DialogController = { tick(): Promise<boolean>; changed(hostId: string): void; close(): void }
 
-const HOLD_MS = 1500, REMOTE_HOLD_MS = 5000, WAIT_MS = 60000, MAX_BUTTONS = 9, SUMMARY_LINES = 12
-const UNKNOWN = "Outcome unknown: check :AgencyPermissions"
+const HOLD_MS = 1500, REMOTE_HOLD_MS = 5000, SUMMARY_LINES = 12
 type Agent = { host: AttentionHost; row: RosterRow }
 type Item = { key: string; offer: PermissionOffer }
 type Queued = Item & { agent: Agent; link: DrawnLink | undefined }
-type View = { agents: Map<string, Agent>; focused(key: string): boolean; at: number }
+type View = { agents: Map<string, Agent>; focused(key: string): boolean }
 type Open = { key: string; ref: PermissionRef; options: JsonObject[]; label: string; handle: DialogHandle; at: number }
 
 const agentKey = (hostId: string, agentId: string): string => hostId + ":" + agentId
@@ -39,8 +38,7 @@ const label = ({ host, row }: Agent): string => (row.title ?? "Agent " + row.age
 
 export function createDialogController(input: DialogControllerInput): DialogController {
   const now = input.now ?? Date.now
-  const suppressed = new Map<string, "dismissed" | "failed" | "notified" | "decided">(), waited = new Set<string>()
-  const firstSeen = new Map<string, number>(), behind = new Map<string, number>()
+  const suppressed = new Map<string, "dismissed" | "failed" | "decided">(), firstSeen = new Map<string, number>()
   let cache = new Map<string, Item[]>(), answered = new Set<string>(), held = new Set<string>(), open: Open | null = null, closedAt = -Infinity
   let dirty = true, signature = "", stopped = false, again = false, running: Promise<boolean> | null = null
   const announce = (message: string) => { try { input.notify("Agency", message) } catch {} }
@@ -48,9 +46,9 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   function view(): View {
     const agents = new Map<string, Agent>()
     for (const host of input.rows()) for (const row of host.agents) agents.set(agentKey(host.hostId, row.agentId), { host, row })
-    const at = now(), since = at - closedAt, holding = open !== null
+    const since = now() - closedAt, holding = open !== null
     const holds = (key: string) => held.has(key) && (holding || since < (key.startsWith(input.localHostId + ":") ? HOLD_MS : REMOTE_HOLD_MS))
-    return { agents, at, focused: key => live(agents.get(key)) || holds(key) }
+    return { agents, focused: key => live(agents.get(key)) || holds(key) }
   }
   function hold(v: View) {
     if (open) for (const [key, agent] of v.agents) if (live(agent)) held.add(key)
@@ -96,8 +94,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     answered = new Set(reply.hosts.flatMap(host => host.state === "available" ? host.value.receipts.filter(receipt => receipt.state !== "stale").map(receipt => permissionKey(receipt.ref)) : []))
     const pending = new Set([...cache.values()].flat().map(item => item.key))
     for (const key of pending) if (!firstSeen.has(key)) firstSeen.set(key, at)
-    for (const key of waited) if (!pending.has(key)) waited.delete(key)
-    for (const map of [suppressed, firstSeen, behind]) for (const key of map.keys()) if (!pending.has(key)) map.delete(key)
+    for (const map of [suppressed, firstSeen]) for (const key of map.keys()) if (!pending.has(key)) map.delete(key)
   }
   function queue(v: View): Queued[] {
     const result: Queued[] = []
@@ -130,19 +127,20 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (choice === null) { suppressed.set(entry.key, "dismissed"); note(entry.ref, "permission_dialog_dismissed", { ms }); return }
     const option = entry.options[choice - 1]
     if (!option) return failure(entry.key, entry.ref, entry.label, new Error("the dialog returned button " + choice))
+    const optionId = String(option.optionId)
     suppressed.set(entry.key, "decided")
-    note(entry.ref, "permission_dialog_answered", { optionId: String(option.optionId), ms })
-    Promise.resolve().then(() => input.decide(entry.ref, String(option.optionId))).then(reply => {
+    note(entry.ref, "permission_dialog_answered", { optionId, ms })
+    Promise.resolve().then(() => input.decide(entry.ref, optionId)).then(reply => {
       const state = (reply as { receipt?: { state?: unknown } } | null)?.receipt?.state
-      if (state === "uncertain" || state === "claimed") announce(UNKNOWN)
+      if (state === "uncertain" || state === "claimed") note(entry.ref, "permission_dialog_outcome_unknown", { optionId, reason: state })
     }, error => {
       suppressed.set(entry.key, "failed")
-      announce(error instanceof RequestError && error.code === "UNAVAILABLE" ? UNKNOWN : describe(error))
+      if (error instanceof RequestError && error.code === "UNAVAILABLE") note(entry.ref, "permission_dialog_outcome_unknown", { optionId, reason: "UNAVAILABLE" })
+      else note(entry.ref, "permission_dialog_decide_failed", { optionId, message: describe(error) })
     }).finally(() => { dirty = true })
   }
   function present(item: Queued, v: View) {
     const name = label(item.agent), options = orderOptions(item.offer.options)
-    if (options.length > MAX_BUTTONS) { suppressed.set(item.key, "notified"); announce(name + " needs approval with more than nine options; use Neovim or :AgencyPermissions"); return }
     const focused = new Set([...v.agents.keys()].filter(key => v.focused(key)))
     let handle: DialogHandle
     try { handle = input.show(content(item, options, v)) } catch (error) { return failure(item.key, item.offer.ref, name, error) }
@@ -167,14 +165,6 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     for (const item of items) {
       if (open) break
       try { present(item, v) } catch (error) { failure(item.key, item.offer.ref, label(item.agent), error) }
-    }
-    const current = open
-    for (const key of behind.keys()) if (!current || !items.some(item => item.key === key)) behind.delete(key)
-    if (current) for (const item of items) {
-      if (item.key === current.key) continue
-      const since = behind.get(item.key) ?? v.at
-      behind.set(item.key, since)
-      if (v.at - since >= WAIT_MS && !waited.has(item.key)) { waited.add(item.key); announce(label(item.agent) + " needs approval") }
     }
     return true
   }

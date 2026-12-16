@@ -6,7 +6,7 @@ export type DialogHandle = { result: Promise<number | null>; close(): void }
 
 export const DIALOG_SCRIPT = `ObjC.import("Foundation")
 ObjC.import("AppKit")
-const MARGIN = 20, GAP = 8, WIDTH = 480, MIN_BUTTON = 80, MAX_BODY = 300, ABORT = 100
+const MARGIN = 20, GAP = 8, WIDTH = 480, MIN_BUTTON = 80, MAX_BODY = 300, MAX_STACK = 420, ABORT = 100
 const MODIFIERS = Number($.NSEventModifierFlagCommand) | Number($.NSEventModifierFlagControl) | Number($.NSEventModifierFlagOption)
 let count = 0
 let target = null
@@ -75,7 +75,8 @@ function build(content) {
   const full = Math.ceil(text.frame.size.height)
   const bodyHeight = Math.min(full, MAX_BODY)
   const rows = buttons.reduce((total, button) => total + Number(button.frame.size.height), 0) + (count - 1) * GAP
-  const width = WIDTH + 2 * MARGIN, height = MARGIN + bodyHeight + GAP + rows + MARGIN, top = MARGIN + rows + GAP
+  const stack = Math.min(rows, MAX_STACK)
+  const width = WIDTH + 2 * MARGIN, height = MARGIN + bodyHeight + GAP + stack + MARGIN, top = MARGIN + stack + GAP
   const view = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, width, height))
   if (full > MAX_BODY) {
     const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(MARGIN, top, WIDTH, MAX_BODY))
@@ -93,13 +94,27 @@ function build(content) {
     text.setFrameOrigin($.NSMakePoint(MARGIN, top))
     view.addSubview(text)
   }
-  let y = top - GAP
+  let holder = view, left = MARGIN, y = top - GAP
+  if (rows > MAX_STACK) {
+    const scroll = $.NSScrollView.alloc.initWithFrame($.NSMakeRect(MARGIN, MARGIN, WIDTH, stack))
+    scroll.hasVerticalScroller = true
+    scroll.drawsBackground = false
+    scroll.borderType = Number($.NSNoBorder)
+    const inner = scroll.contentSize.width
+    holder = $.NSView.alloc.initWithFrame($.NSMakeRect(0, 0, inner, rows))
+    scroll.documentView = holder
+    view.addSubview(scroll)
+    buttons.forEach(button => button.setFrameSize($.NSMakeSize(Math.min(Number(button.frame.size.width), inner), Number(button.frame.size.height))))
+    left = 0
+    y = rows
+  }
   buttons.forEach(button => {
     y -= Number(button.frame.size.height)
-    button.setFrameOrigin($.NSMakePoint(MARGIN, y))
-    view.addSubview(button)
+    button.setFrameOrigin($.NSMakePoint(left, y))
+    holder.addSubview(button)
     y -= GAP
   })
+  if (rows > MAX_STACK) holder.scrollPoint($.NSMakePoint(0, rows - stack))
   const keys = $.AgencyDialogKeys.alloc.initWithFrame($.NSMakeRect(0, 0, 1, 1))
   view.addSubview(keys)
   return { view, keys, width, height }

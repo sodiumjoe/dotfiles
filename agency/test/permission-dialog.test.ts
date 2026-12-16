@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSyn
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
-import { Script } from "node:vm"
+import { createContext, Script } from "node:vm"
 import { createDialogRunner, DIALOG_SCRIPT, type DialogContent, type DialogHandle } from "../src/hosts/permission-dialog.js"
 
 type Callback = (error: Error | null, stdout: string, stderr: string) => void
@@ -156,4 +156,78 @@ test("output outside the button range rejects", async () => {
   const text = showDialog(content, spawn)
   calls[1]!.callback(null, "yes\n", "")
   await assert.rejects(text.result)
+})
+
+test("a ten-button dialog accepts 10 and rejects 11", async () => {
+  const { calls, spawn } = fakeSpawn()
+  const ten = { ...content, buttons: Array.from({ length: 10 }, (_, n) => n + 1 + "  Option " + n) }
+  const chosen = showDialog(ten, spawn)
+  const outside = showDialog(ten, spawn)
+  calls[0]!.callback(null, "10\n", "")
+  calls[1]!.callback(null, "11\n", "")
+  assert.equal(await chosen.result, 10)
+  await assert.rejects(outside.result)
+})
+
+test("the script's keys pick buttons 1 to 9 and only up to the button count", () => {
+  const subclasses = new Map<string, Record<string, { implementation(...args: unknown[]): unknown }>>(), stops: number[] = []
+  const context = createContext({ ObjC: { import() {}, registerSubclass(spec: { name: string; methods: Record<string, { implementation(...args: unknown[]): unknown }> }) { subclasses.set(spec.name, spec.methods) } },
+    $: { NSEventModifierFlagCommand: 1 << 20, NSEventModifierFlagControl: 1 << 18, NSEventModifierFlagOption: 1 << 19, NSApplication: { sharedApplication: { stopModalWithCode(code: number) { stops.push(code) } } } } })
+  new Script(DIALOG_SCRIPT).runInContext(context)
+  const press = (key: string, count: number) => {
+    new Script("count = " + count).runInContext(context)
+    return subclasses.get("AgencyDialogKeys")!["performKeyEquivalent:"]!.implementation({ modifierFlags: 0, charactersIgnoringModifiers: { js: key } })
+  }
+  assert.deepEqual(["1", "9", "0"].map(key => press(key, 12)), [true, true, false])
+  assert.deepEqual(["3", "4"].map(key => press(key, 3)), [true, false])
+  assert.deepEqual(stops, [1, 9, 3])
+})
+
+type Fake = { kind: string; frame: { origin: { x: number; y: number }; size: { width: number; height: number } }; subviews: Fake[]; documentView?: Fake; scrolled?: { x: number; y: number }; title?: string; string?: string }
+function layout(buttons: number): { view: Fake; height: number } {
+  const object = (kind: string): Fake => {
+    const target: Fake & Record<string, unknown> = { kind, frame: { origin: { x: 0, y: 0 }, size: { width: 0, height: 0 } }, subviews: [] }
+    Object.assign(target, {
+      initWithFrame(rect: Fake["frame"]) { target.frame = rect; return proxy },
+      setFrameSize(size: Fake["frame"]["size"]) { target.frame = { ...target.frame, size } },
+      setFrameOrigin(origin: Fake["frame"]["origin"]) { target.frame = { ...target.frame, origin } },
+      setFrame(rect: Fake["frame"]) { target.frame = rect },
+      addSubview(view: Fake) { target.subviews.push(view) },
+      scrollPoint(point: { x: number; y: number }) { target.scrolled = point },
+      contentSize: { width: 465, height: 0 },
+    })
+    if (kind !== "NSTextContainer") target.textContainer = object("NSTextContainer")
+    const proxy: Fake = new Proxy(target, { get(object, key) {
+      if (key === "sizeToFit") {
+        if (typeof object.title === "string") object.frame = { ...object.frame, size: { width: 100, height: 24 } }
+        if (typeof object.string === "string") object.frame = { ...object.frame, size: { width: object.frame.size.width, height: 40 } }
+        return undefined
+      }
+      if (key === "init") return proxy
+      return key in object ? Reflect.get(object, key) : () => undefined
+    } })
+    return proxy
+  }
+  const $ = new Proxy({ NSMakeRect: (x: number, y: number, width: number, height: number) => ({ origin: { x, y }, size: { width, height } }), NSMakePoint: (x: number, y: number) => ({ x, y }), NSMakeSize: (width: number, height: number) => ({ width, height }) } as Record<string, unknown>,
+    { get: (base, key) => key in base ? base[key as string] : { get alloc() { return object(String(key)) }, systemFontOfSize() { return null }, sharedApplication: {} } })
+  const context = createContext({ ObjC: { import() {}, registerSubclass() {} }, $ })
+  new Script(DIALOG_SCRIPT).runInContext(context)
+  const built = (context.build as (content: DialogContent) => { view: Fake; height: number })({ title: "t", body: "b", buttons: Array.from({ length: buttons }, (_, n) => n + 1 + "  Option " + n) })
+  return { view: built.view, height: built.height }
+}
+
+test("the script stacks up to the 420 pt limit in the window and scrolls a taller stack", () => {
+  const twelve = layout(12), shown = twelve.view.subviews.filter(view => view.kind === "NSButton")
+  assert.equal(shown.length, 12)
+  assert.equal(twelve.view.subviews.some(view => view.kind === "NSScrollView"), false)
+  assert.equal(twelve.height, 20 + 40 + 8 + 12 * 24 + 11 * 8 + 20)
+  assert.deepEqual(shown.map(button => button.frame.origin.y), Array.from({ length: 12 }, (_, n) => 20 + (11 - n) * 32))
+  const twenty = layout(20), scroll = twenty.view.subviews.find(view => view.kind === "NSScrollView")!
+  assert.equal(twenty.height, 20 + 40 + 8 + 420 + 20)
+  assert.deepEqual(scroll.frame, { origin: { x: 20, y: 20 }, size: { width: 480, height: 420 } })
+  const holder = scroll.documentView!, rows = 20 * 24 + 19 * 8
+  assert.equal(holder.subviews.length, 20)
+  assert.deepEqual(holder.subviews.map(button => button.frame.origin), Array.from({ length: 20 }, (_, n) => ({ x: 0, y: rows - 24 - n * 32 })))
+  assert.deepEqual(holder.scrolled, { x: 0, y: rows - 420 })
+  assert.equal(twenty.view.subviews.some(view => view.kind === "NSButton"), false)
 })

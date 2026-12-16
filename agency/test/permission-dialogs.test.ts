@@ -342,32 +342,35 @@ test("Escape dismisses a request for good, and the next one shows", async () => 
   assert.deepEqual(h.decides, [])
 })
 
-test("a lost decision notifies \"Outcome unknown: check :AgencyPermissions\" and is not shown again", async () => {
+test("a lost or failed decision is logged without a notification and is not shown again", async () => {
   const h = harness()
   h.state.decideResult = ref => Promise.reject(ref.permissionId === permission(1) ? new RequestError("UNAVAILABLE", "host agency-pool-2 did not answer in time") : new RequestError("FAILED", "the provider refused the request"))
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
   await h.tick()
   await h.settle(h.shows[0]!, 1)
-  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions"])
+  assert.deepEqual(h.notifies, [])
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_outcome_unknown", hostId: devbox, agentId: X, optionId: "exit-plan-default", reason: "UNAVAILABLE" })
   h.controller.changed(devbox); await flush()
   await h.tick()
   assert.equal(h.shows.length, 1)
   h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
   await h.tick()
   await h.settle(h.shows[1]!, 1)
-  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions", "Agency: the provider refused the request"])
+  assert.deepEqual(h.notifies, [])
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_decide_failed", hostId: devbox, agentId: Y, optionId: "exit-plan-default", message: "the provider refused the request" })
   await h.tick()
   assert.equal(h.shows.length, 2)
 })
 
-test("an uncertain receipt notifies \"Outcome unknown: check :AgencyPermissions\"", async () => {
+for (const state of ["uncertain", "claimed"]) test("a receipt in state " + state + " is logged as an unknown outcome without a notification", async () => {
   const h = harness()
-  h.state.decideResult = async () => ({ state: "permission", receipt: { commandId: permission(7), state: "uncertain" } })
+  h.state.decideResult = async () => ({ state: "permission", receipt: { commandId: permission(7), state } })
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
   await h.tick()
   await h.settle(h.shows[0]!, 2)
   assert.deepEqual(h.decides.map(([, optionId]) => optionId), ["exit-plan-clear-auto"])
-  assert.deepEqual(h.notifies, ["Agency: Outcome unknown: check :AgencyPermissions"])
+  assert.deepEqual(h.notifies, [])
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_outcome_unknown", hostId: devbox, agentId: X, optionId: "exit-plan-clear-auto", reason: state })
 })
 
 test("a host that misses one reply keeps its dialog and its dismissed requests", async () => {
@@ -403,21 +406,19 @@ test("a host that goes offline closes its dialog", async () => {
   assert.deepEqual(h.decides, [])
 })
 
-test("a request waiting 60 s behind an open dialog is announced once", async () => {
+test("a request waiting behind an open dialog is not announced and shows when the dialog closes", async () => {
   const h = harness()
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
   await h.tick()
   h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
   await h.tick()
-  h.state.clock = 59999
-  await h.tick()
+  for (const clock of [59999, 60000, 90000, 600000]) { h.state.clock = clock; await h.tick() }
   assert.deepEqual(h.notifies, [])
-  h.state.clock = 60000
-  await h.tick()
-  h.state.clock = 90000
-  await h.tick()
-  assert.deepEqual(h.notifies, ["Agency: Fix tests on agency-pool-2 needs approval"])
   assert.equal(h.shows.length, 1)
+  await h.settle(h.shows[0]!, null)
+  await h.tick()
+  assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
+  assert.deepEqual(h.notifies, [])
 })
 
 test("tick resolves to whether dialogs are on", async () => {
@@ -455,7 +456,7 @@ test("a log that throws on a dialog failure leaves no unhandled rejection", asyn
   assert.deepEqual(h.logs, [{ type: "permission_dialog_shown", hostId: devbox, agentId: X, options: 4 }, { type: "permission_dialog_failed", hostId: devbox, agentId: X, message: "osascript failed: boom" }])
 })
 
-test("an error whose message can't be read is still logged and announced without an unhandled rejection", async t => {
+test("an error whose message can't be read is still logged without an unhandled rejection", async t => {
   const h = harness(), unhandled: unknown[] = [], listener = (reason: unknown) => { unhandled.push(reason) }
   process.on("unhandledRejection", listener)
   t.after(() => { process.off("unhandledRejection", listener) })
@@ -469,7 +470,8 @@ test("an error whose message can't be read is still logged and announced without
   h.agents(devbox, row(X, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
   await h.tick()
   await h.settle(h.shows[1]!, 1); await flush()
-  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval", "Agency: unreadable error"])
+  assert.deepEqual(h.notifies, ["Agency: Investigate jest on agency-pool-2 needs approval"])
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_decide_failed", hostId: devbox, agentId: Y, optionId: "exit-plan-default", message: "unreadable error" })
   assert.deepEqual(unhandled, [])
 })
 
@@ -499,17 +501,16 @@ test("close() closes the open dialog and later ticks show nothing", async () => 
   assert.deepEqual(h.decides, [])
 })
 
-test("more than nine options notifies instead of showing", async () => {
-  const h = harness(), options = Array.from({ length: 10 }, (_, n) => ({ optionId: "o" + n, name: "Option " + n, kind: "allow_once" }))
-  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1, options)])
+test("ten options show one dialog with ten buttons and 10 decides the tenth", async () => {
+  const h = harness(), options = Array.from({ length: 10 }, (_, n) => ({ optionId: "o" + n, name: "Option " + n, kind: "allow_once" })), request = offer(devbox, X, 1, options)
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [request])
   await h.tick()
-  assert.equal(h.shows.length, 0)
-  assert.equal(h.notifies.length, 1)
-  assert.match(h.notifies[0]!, /Investigate jest on agency-pool-2 needs approval with more than nine options/)
-  h.controller.changed(devbox); await flush()
-  await h.tick()
-  assert.equal(h.notifies.length, 1)
-  assert.equal(h.shows.length, 0)
+  assert.deepEqual(h.notifies, [])
+  assert.equal(h.shows.length, 1)
+  assert.deepEqual(h.shows[0]!.content.buttons, options.map((option, index) => index + 1 + "  " + option.name))
+  await h.settle(h.shows[0]!, 10)
+  assert.deepEqual(h.decides, [[permissionKey(request.ref), "o9"]])
+  assert.deepEqual(h.notifies, [])
 })
 
 test("turning dialogs off closes the open dialog", async () => {
