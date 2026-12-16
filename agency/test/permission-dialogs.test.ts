@@ -31,7 +31,7 @@ function offer(hostId: string, agentId: string, n: number, options = planExit): 
 }
 function row(agentId: string, pendingApprovals: number, focusedEditors = 0): RosterRow {
   return { agentId, backendId: "claude-agent-acp", cwd: "/w", createdAt: "2026-12-14T00:00:00.000Z", title: titles[agentId] ?? null, lastActivityAt: null,
-    live: { activity: "working", handlerGeneration, providerGeneration, model: null, mode: null, pendingApprovals, editors: 0, promptEditors: 0, focusedEditors } }
+    live: { activity: "working", handlerGeneration, providerGeneration, model: null, mode: null, pendingApprovals, editors: 0, promptEditors: 0, focusedEditors, views: [] } }
 }
 
 type Shown = { content: DialogContent; closed: number; settle(value: number | null): void; fail(error: Error): void }

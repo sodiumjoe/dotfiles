@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { cloneWireJson } from "./wire-json.js"
+import { parseEditorLocation } from "./permissions.js"
 import { absolutePath, hash, id, object, providerId } from "../config/validate.js"
 import { parseLaunchEnvironment, type LaunchEnvironment } from "../agent/environment.js"
 import { parseRequestedSettings, type JsonObject, type SessionConfiguration } from "../agent/session-config.js"
@@ -181,7 +182,7 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
     if (method === "agency/focus") {
       const agentIds: string[] = []
       for (const sessionId of Array.isArray(params.sessionIds) ? params.sessionIds : []) { try { agentIds.push(parseLogicalSessionId(sessionId)) } catch {} }
-      core.focusEditors(input.connectionId, agentIds)
+      core.focusEditors(input.connectionId, agentIds, params.location === undefined ? undefined : parseEditorLocation(params.location))
       return {}
     }
     if (method === "agency/stop") return json({ state: "agent", agent: await core.stop(checked(() => id(params.agentId))) })

@@ -2,9 +2,10 @@ import { stat } from "node:fs/promises"
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
 import { codexSessionFiles, liveExcerpt, sessionExcerpt, sessionFile, sessionFirstPrompt, sessionSettings, sessionSummary, sessionTranscript, type ConversationExcerpt, type RecordedSettings, type ExcerptTurn, type SessionHomes, type SessionRef } from "../agent/excerpt.js"
 import { absolutePath, id, object, providerId, type ProviderId } from "../config/validate.js"
+import { parseEditorLocation, type AgentView } from "../acp/permissions.js"
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
-export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number; focusedEditors: number }
+export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number; focusedEditors: number; views: AgentView[] }
 export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null; name?: string | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
@@ -26,6 +27,16 @@ export function liveRow(table: LiveTable, agent: LiveAgent): RosterRow {
     live: { activity: table.activity(agent), handlerGeneration: agent.tuple.handlerGeneration, providerGeneration: agent.tuple.providerGeneration, ...currentSettings(agent), ...table.attention(agent) } }
 }
 
+function parseViews(raw: unknown): AgentView[] {
+  if (!Array.isArray(raw)) return []
+  const views: AgentView[] = []
+  for (const entry of raw) {
+    const location = parseEditorLocation(entry)
+    if (location && typeof (entry as { focused?: unknown }).focused === "boolean") views.push({ ...location, focused: (entry as { focused: boolean }).focused })
+  }
+  return views
+}
+
 export function parseRosterRow(raw: unknown): RosterRow {
   const value = object(raw), text = (field: unknown): string | null => { if (field === null) return null; if (typeof field !== "string") throw new Error("INVALID_HOST_REPLY"); return field }
   if (typeof value.createdAt !== "string") throw new Error("INVALID_HOST_REPLY")
@@ -34,7 +45,7 @@ export function parseRosterRow(raw: unknown): RosterRow {
   const live = object(value.live)
   if (!["starting", "idle", "working", "stopping"].includes(String(live.activity))) throw new Error("INVALID_HOST_REPLY")
   const count = (field: unknown): number => { if (field === undefined) return 0; if (typeof field !== "number" || !Number.isSafeInteger(field) || field < 0) throw new Error("INVALID_HOST_REPLY"); return field }
-  return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors), promptEditors: count(live.promptEditors), focusedEditors: count(live.focusedEditors) } }
+  return { ...row, live: { activity: live.activity as Activity, handlerGeneration: id(live.handlerGeneration), providerGeneration: id(live.providerGeneration), model: text(live.model), mode: text(live.mode), pendingApprovals: count(live.pendingApprovals), editors: count(live.editors), promptEditors: count(live.promptEditors), focusedEditors: count(live.focusedEditors), views: parseViews(live.views) } }
 }
 
 export function withNames(rows: RosterRow[], names: ReadonlyMap<string, string>): RosterRow[] {
