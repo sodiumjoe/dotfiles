@@ -34,6 +34,8 @@ Long chats lose their oldest content, cut at a prompt or at the start of a finis
 
 The editor reports to the Handler which sessions it has focused (`sodium/agency/focus.lua`: chat shown in the current tab, terminal focus, and in tmux the attached client), so the Handler can show a macOS permission dialog for a request nobody is looking at. Permission options use one order, in `sodium/agency/permissions.lua`, that matches the dialog's buttons. Neovim notifies when a turn ends ("is waiting for input") and not for permission requests, so a request shows only as its prompt in the chat and, while dialogs are on, as the Handler's dialog.
 
+`<leader>aj` (`:AgencySwitch`) opens a laptop-only popup of live sessions on the laptop and every devbox. Picking one switches tmux to the pane where that session is open and shows it in that Neovim, reaching a devbox only over the existing ssh control connection, and sessions that are not open in a switchable pane are dimmed. `<leader>af` lists local sessions only.
+
 ## Testing
 
 Runner: `./test-nvim.sh` (plenary.nvim busted harness, headless). Run a single file with `./test-nvim.sh tests/neovim/agency_stream_spec.lua`. Install plugins with `:Lazy sync` before running tests. The runner loads the real configuration with plugin installation and update checks disabled, and fails if configured plugins are missing. Runtime state and caches use temporary directories.

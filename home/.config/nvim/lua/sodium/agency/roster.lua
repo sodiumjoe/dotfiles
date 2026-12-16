@@ -57,18 +57,6 @@ validators["agency/child_decide"] = function(result)
     assert(vim.tbl_contains({ "applied", "elsewhere", "unknown" }, result.outcome))
     return result
 end
-validators["agency/entry"] = function(result)
-    assert(type(result) == "table" and result.state == "entry" and type(result.receipt) == "table" and type(result.enrollment) == "table")
-    local receipt = result.receipt
-    assert(vim.tbl_contains({ "opening", "opened", "uncertain", "stale" }, receipt.state) and type(receipt.ref) == "table")
-    if receipt.state == "opened" then
-        local editor = receipt.editor
-        assert(type(editor) == "table" and type(editor.session) == "string" and editor.session:match("^[%w_-]+$")
-            and type(editor.pane) == "string" and editor.pane:match("^%%[0-9]+$") and type(editor.tmuxSocketPath) == "string")
-    end
-    assert(host_id(result.enrollment.hostId) and type(result.enrollment.hostname) == "string")
-    return result
-end
 M.validators = validators
 
 function M.request(method, params, callback, opts)
