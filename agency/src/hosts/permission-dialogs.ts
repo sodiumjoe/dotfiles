@@ -55,6 +55,15 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   function hold(v: View) {
     if (open) for (const [key, agent] of v.agents) if (live(agent)) held.add(key)
   }
+  function covered(ref: PermissionRef, v: View): boolean {
+    return v.focused(agentKey(ref.hostId, ref.target.agentId)) || input.drawnIn(ref).some(({ parent }) => v.focused(agentKey(parent.hostId, parent.agentId)))
+  }
+  function glance(): View {
+    const v = view(), entry = open
+    hold(v)
+    if (entry && covered(entry.ref, v)) shut("focused")
+    return v
+  }
   function release(entry: Open) {
     if (open !== entry) return
     open = null; closedAt = now(); dirty = true
@@ -103,8 +112,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   }
   function reason(entry: Open, v: View): string {
     if (![...cache.values()].some(items => items.some(item => item.key === entry.key))) return answered.has(entry.key) ? "answered_elsewhere" : "gone"
-    const focused = v.focused(agentKey(entry.ref.hostId, entry.ref.target.agentId)) || input.drawnIn(entry.ref).some(({ parent }) => v.focused(agentKey(parent.hostId, parent.agentId)))
-    return focused ? "focused" : "gone"
+    return covered(entry.ref, v) ? "focused" : "gone"
   }
   function content(item: Queued, options: JsonObject[], v: View): DialogContent {
     const { row, host } = item.agent, offer = item.offer, link = item.link
@@ -148,8 +156,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     const enabled = await input.enabled()
     if (stopped) return enabled
     if (!enabled) { shut("disabled"); return false }
-    let v = view()
-    hold(v)
+    let v = glance()
     const candidates = [...v.agents].filter(([, agent]) => (agent.row.live?.pendingApprovals ?? 0) > 0)
     const next = candidates.map(([key, { row }]) => key + ":" + row.live!.providerGeneration + ":" + row.live!.pendingApprovals).sort().join("\n")
     if (next !== signature) { signature = next; dirty = true }
@@ -173,7 +180,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
   }
   function tick(): Promise<boolean> {
     if (stopped) return Promise.resolve(false)
-    if (running) { again = true; return running }
+    if (running) { again = true; try { glance() } catch {} return running }
     const current = run().finally(() => {
       running = null
       if (again && !stopped) { again = false; void tick().catch(() => {}) }

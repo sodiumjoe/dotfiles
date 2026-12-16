@@ -47,6 +47,7 @@ function harness() {
     receipts: new Map<string, PermissionReceipt[]>(),
     showFails: 0,
     logFails: false,
+    stall: false,
     decideResult: (_ref: PermissionRef, _optionId: string): Promise<unknown> => Promise.resolve({ state: "permission", receipt: { state: "applied" } }),
   }
   const shows: Shown[] = [], notifies: string[] = [], decides: Array<[string, string]> = [], logs: Array<{ type: string } & Record<string, unknown>> = []
@@ -56,6 +57,7 @@ function harness() {
     localHostId: laptop,
     approvals: async (): Promise<Approvals> => {
       fetches++
+      if (state.stall) return new Promise<Approvals>(() => {})
       const hosts: ApprovalHost[] = [...state.replies].map(([hostId, reply]) => reply === "unavailable" ? { hostId, state: "unavailable", code: "UNAVAILABLE", message: "host did not answer in time" } : reply === "offline" ? { hostId, state: "unavailable", code: "OFFLINE", message: "host is offline" } : { hostId, state: "available", value: { hostId, handlerGeneration, throughSeq: 0, pending: reply, receipts: state.receipts.get(hostId) ?? [] } })
       return { state: "permissions", hosts, pending: hosts.flatMap(host => host.state === "available" ? host.value.pending : []) }
     },
@@ -273,6 +275,31 @@ test("a remote agent that regains focus after the dialog closes never gets a dia
   assert.equal(h.shows.length, 1)
   h.state.clock = 10000
   await h.tick()
+  assert.equal(h.shows.length, 1)
+})
+
+test("a fetch that never settles does not stop a dialog from closing when its session becomes focused", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.state.stall = true
+  h.controller.changed(devbox); await flush()
+  assert.equal(h.fetches(), 2)
+  h.agents(devbox, row(X, 1, 1))
+  void h.controller.tick(); await flush()
+  assert.equal(h.shows[0]!.closed, 1)
+  assert.deepEqual(h.logs.at(-1), { type: "permission_dialog_closed", hostId: devbox, agentId: X, reason: "focused" })
+})
+
+test("a session focused when a fetch starts has its dialog closed before the fetch settles", async () => {
+  const h = harness()
+  h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
+  await h.tick()
+  h.state.stall = true
+  h.agents(devbox, row(X, 1, 1), row(Y, 1)); h.reply(devbox, [offer(devbox, X, 1), offer(devbox, Y, 2)])
+  void h.controller.tick(); await flush()
+  assert.equal(h.fetches(), 2)
+  assert.equal(h.shows[0]!.closed, 1)
   assert.equal(h.shows.length, 1)
 })
 
