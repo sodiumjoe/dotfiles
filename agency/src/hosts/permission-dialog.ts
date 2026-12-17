@@ -124,7 +124,7 @@ function run() {
   const text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding).js
   const content = JSON.parse(text)
   const app = $.NSApplication.sharedApplication
-  app.setActivationPolicy($.NSApplicationActivationPolicyAccessory)
+  app.setActivationPolicy($.NSApplicationActivationPolicyRegular)
   const built = build(content)
   const panel = $.NSPanel.alloc.initWithContentRectStyleMaskBackingDefer($.NSMakeRect(0, 0, built.width, built.height), Number($.NSWindowStyleMaskTitled), Number($.NSBackingStoreBuffered), false)
   panel.title = content.title

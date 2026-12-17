@@ -325,7 +325,7 @@ test("two pending requests are shown one at a time, oldest first", async () => {
   assert.deepEqual(h.shows.map(shown => shown.content.title), ["Agency · Write docs on agency-pool-2", "Agency · Investigate jest on agency-pool-2", "Agency · Fix tests on agency-pool-2"])
 })
 
-test("Escape dismisses a request for good, and the next one shows", async () => {
+test("Escape snoozes a request for two minutes, and the next one shows", async () => {
   const h = harness()
   h.agents(devbox, row(X, 1)); h.reply(devbox, [offer(devbox, X, 1)])
   await h.tick()
@@ -339,6 +339,17 @@ test("Escape dismisses a request for good, and the next one shows", async () => 
   h.controller.changed(devbox); await flush()
   await h.tick()
   assert.equal(h.shows.length, 2)
+  h.state.clock = 119999
+  await h.tick()
+  assert.equal(h.shows.length, 2)
+  h.state.clock = 120000
+  await h.tick()
+  assert.equal(h.shows.length, 3)
+  assert.equal(h.shows[2]!.content.title, h.shows[0]!.content.title)
+  await h.settle(h.shows[2]!, null)
+  await h.tick()
+  assert.equal(h.shows.length, 4)
+  assert.equal(h.shows[3]!.content.title, "Agency · Fix tests on agency-pool-2")
   assert.deepEqual(h.decides, [])
 })
 

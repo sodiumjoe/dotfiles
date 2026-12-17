@@ -23,7 +23,7 @@ export type DialogControllerInput = {
 }
 export type DialogController = { tick(): Promise<boolean>; changed(hostId: string): void; close(): void }
 
-const HOLD_MS = 1500, REMOTE_HOLD_MS = 5000, SUMMARY_LINES = 12
+const HOLD_MS = 1500, REMOTE_HOLD_MS = 5000, SNOOZE_MS = 120000, SUMMARY_LINES = 12
 type Agent = { host: AttentionHost; row: RosterRow }
 type Item = { key: string; offer: PermissionOffer }
 type Queued = Item & { agent: Agent; link: DrawnLink | undefined }
@@ -38,7 +38,7 @@ const label = ({ host, row }: Agent): string => (row.title ?? "Agent " + row.age
 
 export function createDialogController(input: DialogControllerInput): DialogController {
   const now = input.now ?? Date.now
-  const suppressed = new Map<string, "dismissed" | "failed" | "decided">(), firstSeen = new Map<string, number>()
+  const suppressed = new Map<string, "failed" | "decided">(), snoozed = new Map<string, number>(), firstSeen = new Map<string, number>()
   let cache = new Map<string, Item[]>(), answered = new Set<string>(), held = new Set<string>(), open: Open | null = null, closedAt = -Infinity
   let dirty = true, signature = "", stopped = false, again = false, running: Promise<boolean> | null = null
   const announce = (message: string) => { try { input.notify("Agency", message) } catch {} }
@@ -94,13 +94,13 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     answered = new Set(reply.hosts.flatMap(host => host.state === "available" ? host.value.receipts.filter(receipt => receipt.state !== "stale").map(receipt => permissionKey(receipt.ref)) : []))
     const pending = new Set([...cache.values()].flat().map(item => item.key))
     for (const key of pending) if (!firstSeen.has(key)) firstSeen.set(key, at)
-    for (const map of [suppressed, firstSeen]) for (const key of map.keys()) if (!pending.has(key)) map.delete(key)
+    for (const map of [suppressed, snoozed, firstSeen]) for (const key of map.keys()) if (!pending.has(key)) map.delete(key)
   }
   function queue(v: View): Queued[] {
     const result: Queued[] = []
     for (const items of cache.values()) for (const item of items) {
       const key = agentKey(item.offer.ref.hostId, item.offer.ref.target.agentId), agent = v.agents.get(key)
-      if (!agent || !agent.row.live?.pendingApprovals || v.focused(key) || suppressed.has(item.key)) continue
+      if (!agent || !agent.row.live?.pendingApprovals || v.focused(key) || suppressed.has(item.key) || (snoozed.get(item.key) ?? -Infinity) > now()) continue
       const links = input.drawnIn(item.offer.ref)
       if (links.some(({ parent }) => v.focused(agentKey(parent.hostId, parent.agentId)))) continue
       result.push({ ...item, agent, link: links[0] })
@@ -124,7 +124,7 @@ export function createDialogController(input: DialogControllerInput): DialogCont
     if (open !== entry) return
     release(entry)
     const ms = now() - entry.at
-    if (choice === null) { suppressed.set(entry.key, "dismissed"); note(entry.ref, "permission_dialog_dismissed", { ms }); return }
+    if (choice === null) { snoozed.set(entry.key, now() + SNOOZE_MS); note(entry.ref, "permission_dialog_dismissed", { ms }); return }
     const option = entry.options[choice - 1]
     if (!option) return failure(entry.key, entry.ref, entry.label, new Error("the dialog returned button " + choice))
     const optionId = String(option.optionId)
