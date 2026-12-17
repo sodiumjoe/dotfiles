@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { order, preselect, refreshed, sessions, type RemoteHost, type RosterRow, type Session } from "./rows";
+import { hostColor, order, preselect, refreshed, sessions, type RemoteHost, type RosterRow, type Session } from "./rows";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z");
 
@@ -152,4 +152,12 @@ test("an older devbox row without lastFocusedAt or jumpable still builds", () =>
   const built = sessions([], [host({ agents: [old] })]).sessions;
   expect(built[0]).toMatchObject({ lastFocusedAt: null, mark: "open", where: null });
   expect(order([built[0], session("focused", { lastFocusedAt: "2026-12-01T00:00:00Z" })], NOW)).toEqual(["focused", "old"]);
+});
+
+test("hostColor is stable per devbox and leaves laptop uncoloured", () => {
+  expect(hostColor("laptop")).toBeNull();
+  expect(hostColor("obs")).toBe(hostColor("obs"));
+  expect(hostColor("obs")).toMatch(/^#[0-9A-F]{6}$/);
+  const colors = new Set(["obs", "iso", "climate", "mobile-login", "node-versions"].map(hostColor));
+  expect(colors.size).toBeGreaterThan(1);
 });

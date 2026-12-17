@@ -21,6 +21,7 @@ import {
   type PermissionOffer,
 } from "./detail";
 import {
+  hostColor,
   order,
   preselect,
   refreshed,
@@ -33,12 +34,11 @@ import { runSwitch } from "./switch";
 
 const REFRESH_MS = 2000;
 const TIMEOUT_MS = 10000;
-const NEOVIM = "neovim.png";
 
 const STATE_ICON: Record<Session["state"], Image.ImageLike> = {
   approval: { source: Icon.ExclamationMark, tintColor: Color.Orange },
-  working: { source: Icon.CircleProgress50, tintColor: Color.Blue },
-  waiting: { source: Icon.SpeechBubble, tintColor: Color.Green },
+  working: { source: Icon.Hourglass, tintColor: Color.Blue },
+  waiting: { source: Icon.CheckCircle, tintColor: Color.Green },
   ended: { source: Icon.CircleDisabled, tintColor: Color.SecondaryText },
 };
 
@@ -57,13 +57,19 @@ function accessories(session: Session): List.Item.Accessory[] {
       date: new Date(time),
       tooltip: session.lastFocusedAt ? "Last focused" : "Started",
     });
-  if (session.mark === "jumpable")
-    result.push({ icon: { source: NEOVIM }, tooltip: "Open in a tmux pane" });
-  if (session.mark === "open")
-    result.push({
-      icon: { source: NEOVIM, tintColor: Color.SecondaryText },
-      tooltip: "Open in a Neovim it can't switch to",
+  if (session.mark !== "jumpable")
+    result.unshift({
+      icon: { source: Icon.EyeDisabled, tintColor: Color.SecondaryText },
+      text: { value: "not open", color: Color.SecondaryText },
+      tooltip:
+        session.mark === "open"
+          ? "Open in a Neovim it can't switch to"
+          : "Not open in any editor",
     });
+  result.push({
+    tag: { value: session.host, color: hostColor(session.host) ?? Color.PrimaryText },
+    tooltip: session.hostId === null ? "This laptop" : "Devbox",
+  });
   return result;
 }
 
@@ -327,7 +333,6 @@ export default function Command() {
             key={session.agentId}
             id={session.agentId}
             title={session.title}
-            subtitle={showingDetail ? undefined : session.host}
             keywords={[session.host]}
             icon={STATE_ICON[session.state]}
             accessories={accessories(session)}

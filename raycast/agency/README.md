@@ -10,16 +10,16 @@ If the first row was focused within the last 5 seconds, which is what happens wh
 
 Each row shows:
 
-- A state icon: orange for needs approval, blue for working (including starting and stopping), green for waiting for input and grey for ended.
-- The host, `laptop` or the devbox name.
+- A state icon: an orange exclamation mark for needs approval, a blue hourglass for working (including starting and stopping), a green check for waiting for input, and a grey circle for ended.
+- A grey "not open" mark when the session can't be switched to, because no Neovim pane has it open. Its tooltip says whether it is open in a Neovim that can't be reached, such as one outside tmux, or in no editor at all.
 - The time since the session was last focused, or since it started if it has never been focused.
-- An editor mark: the Neovim icon when the session is open in a Neovim pane it can switch to, a grey Neovim icon when it is open only in a Neovim it can't switch to, such as one outside tmux, and nothing when no editor has it open.
+- The host as a tag in the right-hand column. `laptop` is uncoloured, and each devbox gets its own stable colour, so hosts can be told apart at a glance.
 
 The detail pane is hidden by default, so titles get the full width. Cmd+D shows or hides it, and Raycast remembers the choice. It shows the pending approval requests, the last two turns of the conversation, and the state, host, pane, model, mode, directory and times. Devboxes that can't be reached are listed after the sessions, with the reason in their detail pane.
 
 ## Switching
 
-Enter is offered only on sessions with the full Neovim mark that haven't ended. It runs `agy switch <agent> --json`. On success it brings Ghostty to the front with `open -a Ghostty` and closes Raycast, so the next open starts with a fresh order and selection. If the switch worked but the session couldn't be shown in Neovim, a toast says `Switched, but could not show the session`. On failure, a toast shows the same message `<leader>aj` would show, and the window stays open. If `agy` is too old to have `agy switch`, the toast says `Update Agency (agy switch failed)`.
+Enter is offered only on sessions without the "not open" mark that haven't ended. It runs `agy switch <agent> --json`. On success it brings Ghostty to the front with `open -a Ghostty` and closes Raycast, so the next open starts with a fresh order and selection. If the switch worked but the session couldn't be shown in Neovim, a toast says `Switched, but could not show the session`. On failure, a toast shows the same message `<leader>aj` would show, and the window stays open. If `agy` is too old to have `agy switch`, the toast says `Update Agency (agy switch failed)`.
 
 ## How it talks to Agency
 
@@ -47,6 +47,6 @@ These need Raycast installed:
 - Enter on a laptop session and on a devbox session switches tmux to its pane, shows the session in that Neovim and brings Ghostty forward.
 - Enter on a session that ended since the last refresh, within 2 seconds of ending it, shows `Session not found` and keeps the window.
 - A session waiting for approval shows the request in the detail pane.
-- The grey Neovim mark is a visibly grey version of the icon.
+- The "not open" mark and the host tags are readable.
 - The `Switched, but could not show the session` toast is visible after Raycast closes.
 - Stopping the Handler while the list is open shows `Agency Handler is not running`, and no `agy acp` process is left after closing Raycast.

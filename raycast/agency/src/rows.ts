@@ -154,3 +154,12 @@ export function preselect(ordered: Session[], now: number): string | undefined {
   const focus = focusTime(first, now);
   return focus !== null && now - focus <= PRESELECT_WINDOW_MS ? second.agentId : first.agentId;
 }
+
+const HOST_COLORS = ["#E06C75", "#D19A66", "#E5C07B", "#98C379", "#56B6C2", "#61AFEF", "#C678DD", "#F78FB3", "#A3BE8C", "#B48EAD"];
+
+export function hostColor(host: string): string | null {
+  if (host === "laptop") return null;
+  let hash = 0;
+  for (const char of host) hash = (hash * 31 + char.codePointAt(0)!) >>> 0;
+  return HOST_COLORS[hash % HOST_COLORS.length]!;
+}
