@@ -298,6 +298,7 @@ export default function Command() {
       isLoading={list === null}
       selectedItemId={selectedId}
       onSelectionChange={(id) => {
+        setSelectedId(undefined);
         selected.current = id ?? undefined;
         fetchExcerpt.current();
       }}

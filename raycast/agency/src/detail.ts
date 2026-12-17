@@ -74,7 +74,7 @@ export function detail(
   return {
     markdown: parts.join("\n\n"),
     metadata: [
-      { label: "State", text: STATE_TEXT[session.state] },
+      { label: "State", text: session.approvals > 0 ? `${STATE_TEXT[session.state]} (${session.approvals})` : STATE_TEXT[session.state] },
       { label: "Host", text: session.host },
       { label: "Open in", text: session.where ?? "Not open in a pane" },
       { label: "Model", text: session.model ?? "Unknown" },

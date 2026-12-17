@@ -105,6 +105,11 @@ test("marks: jumpable, open (views or editors without a jumpable view), none", (
   expect(built[1].where).toBeNull();
 });
 
+test("a jumpable view without a window gives no where", () => {
+  const built = sessions([row("w", { views: [{ ...view("2"), tmux: { socket: "/s", pane: "%1", session: null, window: null } }] })], []).sessions;
+  expect(built[0].where).toBeNull();
+});
+
 test("where prefers a focused jumpable view and state follows approvals then activity", () => {
   const built = sessions(
     [

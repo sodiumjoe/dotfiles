@@ -58,7 +58,8 @@ test("the excerpt is quoted", () => {
 test("metadata lists the labels in order", () => {
   const { metadata } = detail(session, [], null);
   expect(metadata.map((m) => m.label)).toEqual(["State", "Host", "Open in", "Model", "Mode", "Directory", "Last focused", "Last active", "Started"]);
-  expect(metadata[0].text).toBe("Needs approval");
+  expect(metadata[0].text).toBe("Needs approval (1)");
+  expect(detail({ ...session, approvals: 0, state: "working" }, [], null).metadata[0].text).toBe("Working");
   expect(metadata[2].text).toBe("laptop window 3");
   expect(metadata[8].text).toBe("2026-12-15 09:30 UTC");
 });

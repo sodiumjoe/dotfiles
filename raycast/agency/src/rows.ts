@@ -1,5 +1,5 @@
 export type AgentView = {
-  tmux: { socket: string; pane: string; session: string; window: string } | null;
+  tmux: { socket: string; pane: string; session: string | null; window: number | string | null } | null;
   nvim: string;
   focused: boolean;
   jumpable?: boolean;
@@ -65,7 +65,7 @@ function build(row: RosterRow, host: string, hostId: string | null): Session | n
   const jumpable = views.filter((view) => view.jumpable === true);
   const picked = jumpable.find((view) => view.focused) ?? jumpable[0];
   const window = picked?.tmux?.window;
-  const where = window === undefined ? null : hostId === null ? `laptop window ${window}` : `${host}, devbox window ${window}`;
+  const where = window == null ? null : hostId === null ? `laptop window ${window}` : `${host}, devbox window ${window}`;
   return {
     agentId: row.agentId,
     title: row.name || row.title || "Untitled",
