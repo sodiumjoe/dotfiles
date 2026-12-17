@@ -3,15 +3,35 @@ local Control = require("sodium.agency.control")
 local List = require("sodium.agency.session_list")
 
 local DIM = "AgencySwitcherDim"
-local ranks = { ["needs approval"] = 1, ["waiting for input"] = 2, working = 3 }
 local busy = { working = true, starting = true, stopping = true }
 
 local function present(value) return value ~= nil and value ~= vim.NIL end
 
+local function parse_time(value)
+    if type(value) ~= "string" then return nil end
+    local y, mo, d, h, mi, sec, frac = value:match("^(%d%d%d%d)-(%d%d)-(%d%d)T(%d%d):(%d%d):(%d%d)(%.?%d*)Z$")
+    if not y then return nil end
+    y, mo, d = tonumber(y), tonumber(mo), tonumber(d)
+    if mo <= 2 then y = y - 1 end
+    local era = math.floor(y / 400)
+    local yoe = y - era * 400
+    local doy = math.floor((153 * (mo + (mo > 2 and -3 or 9)) + 2) / 5) + d - 1
+    local doe = yoe * 365 + math.floor(yoe / 4) - math.floor(yoe / 100) + doy
+    local days = era * 146097 + doe - 719468
+    local seconds = days * 86400 + tonumber(h) * 3600 + tonumber(mi) * 60 + tonumber(sec)
+    return seconds * 1000 + (frac ~= "" and math.floor((tonumber("0" .. frac) or 0) * 1000) or 0)
+end
+
+local function focus_time(live)
+    if not live then return nil end
+    for _, view in ipairs(type(live.views) == "table" and live.views or {}) do
+        if type(view) == "table" and view.focused == true then return os.time() * 1000 end
+    end
+    return parse_time(live.lastFocusedAt)
+end
+
 local function switchable(view)
-    if type(view) ~= "table" or type(view.tmux) ~= "table" then return false end
-    local socket, pane = view.tmux.socket, view.tmux.pane
-    return type(socket) == "string" and vim.fs.basename(socket) == "default" and type(pane) == "string" and pane:match("^%%[0-9]+$") ~= nil
+    return type(view) == "table" and view.jumpable == true
 end
 
 local function pick(views)
@@ -42,6 +62,7 @@ local function row(raw, host, here)
         agentId = raw.agentId, title = List.item(Control.view(raw), {}).title, state = current,
         approvals = live and type(live.pendingApprovals) == "number" and live.pendingApprovals or 0,
         view = view and vim.deepcopy(view) or nil, selectable = view ~= nil,
+        focus_time = focus_time(live), created = parse_time(raw.createdAt),
         here = view ~= nil and here ~= nil and view.nvim == here.servername and raw.agentId == here.agentId, agent = vim.deepcopy(raw) }
 end
 
@@ -56,7 +77,9 @@ function M.rows(local_rows, hosts, here)
     end
     table.sort(rows, function(a, b)
         if a.selectable ~= b.selectable then return a.selectable end
-        if ranks[a.state] ~= ranks[b.state] then return ranks[a.state] < ranks[b.state] end
+        if (a.focus_time ~= nil) ~= (b.focus_time ~= nil) then return a.focus_time ~= nil end
+        if a.focus_time and a.focus_time ~= b.focus_time then return a.focus_time > b.focus_time end
+        if not a.focus_time and (a.created or -math.huge) ~= (b.created or -math.huge) then return (a.created or -math.huge) > (b.created or -math.huge) end
         if a.title ~= b.title then return a.title < b.title end
         if a.label ~= b.label then return a.label < b.label end
         return a.agentId < b.agentId
@@ -103,6 +126,32 @@ local function current_here()
     return { servername = vim.v.servername, agentId = manager and Control.agent_id(manager.session_id) or nil }
 end
 
+local FAILED = "Update Agency (agy switch failed)"
+
+function M.switch(entry, deps)
+    deps = deps or {}
+    local notify = deps.notify
+    if entry.here then return end
+    local ok, started = pcall(deps.system or vim.system, { "agy", "switch", entry.agentId, "--json" }, { text = true }, function(result)
+        vim.schedule(function()
+            local decoded
+            if type(result.stdout) == "string" and result.stdout ~= "" then
+                local parsed, value = pcall(vim.json.decode, result.stdout)
+                if parsed and type(value) == "table" and value.protocol == "agency-request/1" then decoded = value end
+            end
+            if decoded and decoded.ok == true and type(decoded.result) == "table" then
+                if decoded.result.outcome == "switched_not_shown" then notify("Switched, but could not show the session") end
+            elseif decoded and decoded.ok == false and type(decoded.error) == "table" and type(decoded.error.message) == "string" then
+                notify(decoded.error.message)
+            else
+                local line = type(result.stderr) == "string" and result.stderr:match("^[^\n]+")
+                notify(line and FAILED .. "\n" .. line or FAILED)
+            end
+        end)
+    end)
+    if not ok then notify(FAILED) end
+end
+
 function M.open(controller, deps)
     deps = deps or {}
     local notify = deps.notify or controller.notify
@@ -135,7 +184,7 @@ function M.open(controller, deps)
             chosen = true
             local entry = vim.deepcopy(selected.row)
             p:close()
-            vim.schedule(function() deps.switch(entry) end)
+            vim.schedule(function() M.switch(entry, { system = deps.system, notify = notify }) end)
         end,
         on_close = function() closed = true end,
     })

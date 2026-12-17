@@ -341,8 +341,7 @@ function M.setup(deps)
     end
     function api.switch()
         epoch = epoch + 1
-        local switch = deps.switch or require("sodium.agency.switch").new({ run = deps.run, notify = api.notify, show_here = api.show_agent }).switch
-        return require("sodium.agency.switcher").open(api, { switch = switch })
+        return require("sodium.agency.switcher").open(api, { system = deps.system })
     end
     function api.inspect_delivery() operations.inspect_pending(function(err, result) report(err); api.notify(vim.inspect(result)) end) end
     local function with_context(captured, kind)
