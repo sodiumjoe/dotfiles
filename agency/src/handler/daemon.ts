@@ -49,7 +49,7 @@ import type { JsonObject } from "../agent/session-config.js"
 import { createBox, type Box } from "../delegation/box.js"
 import { NAME_OPS, answerIndex, createLaptopNames, type LaptopNames } from "../names/index-read.js"
 import { createNameStore } from "../names/store.js"
-import { createFocusTimes, type FocusTimes } from "../live/focus-times.js"
+import { createFocusTimes } from "../live/focus-times.js"
 import { createNameHub, hostLabel } from "../names/hub.js"
 import { createHostLabel, createNaming, type Naming } from "../names/naming.js"
 import { createHostRole } from "../hosts/role.js"
@@ -137,7 +137,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
   let server: Server | undefined, current: HandlerGenerationRecord | undefined, termination = false, closing = false
   const sockets = new Set<Socket>()
   let shutdown: ShutdownContext | undefined
-  let core: LiveCore | undefined, focusTimes: FocusTimes | undefined
+  let core: LiveCore | undefined, closeFocus: (() => Promise<void>) | undefined
   let box: Box | undefined
   let stopWatch: (() => void) | undefined
   let messaging: Messaging | undefined
@@ -163,7 +163,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     if (closeOperation) return closeOperation
     closing = true
     const attempts = [
-      async () => { if (!focusTimes) return; focusTimes.touch(core?.focusedAgents() ?? []); await focusTimes.close() },
+      () => closeFocus?.(),
       () => remotes?.close(),
       () => { if (attentionTimer) clearInterval(attentionTimer) },
       () => controller?.close(),
@@ -274,7 +274,9 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     else await migrate()
     checkStartup()
     const indexed = new Set((await agentIndex.list()).map(entry => entry.agentId))
-    const servedFocus = focusTimes = await createFocusTimes({ root, known: agentId => indexed.has(agentId) })
+    const focusFailed = (error: unknown): void => events.append({ type: "focus_times_write_failed", message: (error instanceof Error ? error.message : String(error)).slice(0, 512) })
+    const servedFocus = await createFocusTimes({ root, known: agentId => indexed.has(agentId), failed: focusFailed })
+    closeFocus = () => { servedFocus.touch(core?.focusedAgents() ?? []); return servedFocus.close().catch(focusFailed) }
     core = createLiveCore({ context: launchContext, contracts: options.launchContracts ?? productionLaunchContracts(), index: agentIndex, names, focusTimes: servedFocus, homes: defaultHomes(), events, released: agentId => naming?.release(agentId) ?? Promise.resolve(), onForget: agentId => messaging ? messaging.forgotten(agentId) : markForgotten(root, agentId) }, { ...options.liveDependencies, ...(options.warmModels ? { warmModels: true } : {}) })
     await core.initialize()
     await core.loadHandoff()
@@ -443,7 +445,7 @@ export async function runHandler(options: HandlerOptions): Promise<void> {
     await writeHandlerRecord(options.recordPath, current)
     if (!isDeepStrictEqual(await readHandlerRecord(options.recordPath), current)) throw new Error("Handler readiness record changed")
     checkStartup()
-    shutdown = { record: current, state, closeAfterReply: close, agents: core, flush: async () => { servedFocus.touch(servedCore.focusedAgents()); await servedFocus.flush(); await servedBox.flushed(); await servedMessaging.flushed() } }
+    shutdown = { record: current, state, closeAfterReply: close, agents: core, flush: async () => { servedFocus.touch(servedCore.focusedAgents()); await servedFocus.flush().catch(focusFailed); await servedBox.flushed(); await servedMessaging.flushed() } }
     state.phase = "ready"
     const readyRecord = current, owned = { root: options.paths.runtimeRoot, generation: options.generation, record: () => readyRecord, server, adapter: options.adapter }
     let checking = false

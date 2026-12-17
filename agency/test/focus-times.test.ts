@@ -94,3 +94,14 @@ test("touch after close does nothing and leaves no timer", async t => {
   const script = `const { createFocusTimes } = await import(${JSON.stringify(module)}); const store = await createFocusTimes({ root: ${JSON.stringify(join(root, "child"))}, delayMs: 600000 }); store.touch([${JSON.stringify(A)}])`
   execFileSync(process.execPath, ["--input-type=module", "-e", script], { timeout: 10000 })
 })
+
+test("a failed background write is reported and retried by the next flush", async t => {
+  const root = await fresh(t), errors: unknown[] = []
+  await writeFile(join(root, "focus"), "not a directory")
+  const store = await createFocusTimes({ root, now: () => AT, delayMs: 20, failed: error => errors.push(error) })
+  store.touch([A])
+  await settle(100)
+  assert.equal(errors.length, 1)
+  assert.equal(store.get(A), "2026-12-16T10:00:00.000Z")
+  await assert.rejects(store.close())
+})

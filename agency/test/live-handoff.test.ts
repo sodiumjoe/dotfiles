@@ -144,3 +144,20 @@ test("a session focused through a restart shows the shutdown time, and a shutdow
   assert.ok(Date.parse(String(restored?.lastFocusedAt)) >= restartedAt, String(restored?.lastFocusedAt))
   await f.verifyZeroSurvivors()
 })
+
+test("a focus time that cannot be written is logged and does not fail the shutdown", async t => {
+  const f = await liveHandlerFixture(t), { agentId } = await f.start(), sessionId = "agency:" + agentId
+  await writeFile(join(f.paths.persistentRoot, "focus"), "not a directory", { mode: 0o600 })
+  await f.prompt(agentId, "hello")
+  const editor = await f.connect()
+  await editor.request("initialize", { protocolVersion: 1 })
+  await editor.request("session/load", { sessionId, cwd: f.workspace, mcpServers: [] })
+  editor.notify("agency/focus", { sessionIds: [sessionId] })
+  await until(async () => (await live(f)).get(agentId)?.live?.focusedEditors === 1 ? true : undefined, 15000)
+  assert.equal((await f.handoff()).ok, true)
+  await f.restart()
+  assert.deepEqual((await f.settledHandoff()).failed, [])
+  assert.equal((await live(f)).get(agentId)?.live?.lastFocusedAt, null)
+  assert.ok((await f.events()).some(event => event.type === "focus_times_write_failed"))
+  await f.verifyZeroSurvivors()
+})

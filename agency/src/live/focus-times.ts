@@ -15,7 +15,7 @@ async function load(file: string, known: (agentId: string) => boolean): Promise<
   return times
 }
 
-export async function createFocusTimes(input: { root: string; known?: (agentId: string) => boolean; now?: () => number; delayMs?: number }): Promise<FocusTimes> {
+export async function createFocusTimes(input: { root: string; known?: (agentId: string) => boolean; now?: () => number; delayMs?: number; failed?: (error: unknown) => void }): Promise<FocusTimes> {
   const dir = join(input.root, "focus"), file = join(dir, "last-focused.json"), now = input.now ?? Date.now, delayMs = input.delayMs ?? 10000
   const times = await load(file, input.known ?? (() => true))
   let timer: NodeJS.Timeout | undefined, dirty = false, closed = false, tail: Promise<void> = Promise.resolve()
@@ -42,7 +42,7 @@ export async function createFocusTimes(input: { root: string; known?: (agentId: 
   const changed = (): void => {
     dirty = true
     if (timer) return
-    timer = setTimeout(() => { void flush().catch(() => undefined) }, delayMs)
+    timer = setTimeout(() => { void flush().catch(error => input.failed?.(error)) }, delayMs)
     timer.unref()
   }
   return {
