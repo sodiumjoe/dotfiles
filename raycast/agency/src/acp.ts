@@ -62,7 +62,7 @@ export function connect(spawn: Spawn): Promise<AcpClient> {
   child.stderr.on("data", () => {});
   child.stdin.on("error", () => {});
   child.on("error", (error) => finish(error.message));
-  child.on("exit", (code, signal) => finish(signal ? `exited with signal ${signal}` : `exited with code ${code}`));
+  child.on("close", (code, signal) => finish(signal ? `exited with signal ${signal}` : `exited with code ${code}`));
 
   const request = <T>(method: string, params: object, timeoutMs: number): Promise<T> => {
     if (reason !== null) return Promise.reject(new Error(reason));

@@ -23,6 +23,12 @@ function compact(subject: object): string {
   return text.length > 200 ? `${text.slice(0, 199)}…` : text;
 }
 
+function fenced(text: string): string {
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+}
+
 function quote(text: string): string {
   return text
     .split("\n")
@@ -47,7 +53,7 @@ export function detail(
   if (session.approvals > 0) {
     const mine = Array.isArray(offers) ? offers.filter((offer) => offer.ref.target.agentId === session.agentId) : [];
     if (mine.length > 0) {
-      parts.push(mine.map((offer) => `**Needs approval:** ${offer.title}\n\n\`${compact(offer.subject)}\``).join("\n\n"));
+      parts.push(mine.map((offer) => `**Needs approval:** ${offer.title}\n\n${fenced(compact(offer.subject))}`).join("\n\n"));
     } else if (offers === "loading") {
       parts.push("**Needs approval** (loading)");
     } else {

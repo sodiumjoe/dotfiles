@@ -33,6 +33,7 @@ function fakeChild() {
     kill() {
       child.killed = true;
       emitter.emit("exit", null, "SIGTERM");
+      emitter.emit("close", null, "SIGTERM");
       return true;
     },
     reply(message: object) {
@@ -96,17 +97,33 @@ test("pending requests reject when the process exits and closed resolves", async
   const client = await connect(() => child);
   const pending = client.request("slow", {}, 5000);
   await tick();
-  child.emit("exit", 70, null);
+  child.emit("close", 70, null);
   await expect(pending).rejects.toThrow("exited with code 70");
   await expect(client.closed).resolves.toBe("exited with code 70");
   await expect(client.request("again", {}, 1000)).rejects.toThrow("exited with code 70");
+});
+
+test("a reply still in stdout when the process exits resolves", async () => {
+  const { child } = fakeChild();
+  child.onMessage = (message) => {
+    if (message.method === "initialize") child.reply({ jsonrpc: "2.0", id: message.id, result: {} });
+    else {
+      child.emit("exit", 0, null);
+      child.reply({ jsonrpc: "2.0", id: message.id, result: { last: true } });
+      child.stdout.on("end", () => child.emit("close", 0, null));
+      (child.stdout as PassThrough).end();
+    }
+  };
+  const client = await connect(() => child);
+  await expect(client.request("final", {}, 1000)).resolves.toEqual({ last: true });
+  await expect(client.closed).resolves.toBe("exited with code 0");
 });
 
 test("connect rejects when the process exits before initialize", async () => {
   const { child } = fakeChild();
   const promise = connect(() => child);
   await tick();
-  child.emit("exit", 70, null);
+  child.emit("close", 70, null);
   await expect(promise).rejects.toThrow("exited with code 70");
 });
 

@@ -30,6 +30,12 @@ test("a pending offer is shown", () => {
   expect(markdown).not.toContain("Other");
 });
 
+test("a subject with backticks is fenced longer than its longest backtick run", () => {
+  const ticks: PermissionOffer = { ...offer, subject: { command: "echo `date` ```x```" } };
+  const { markdown } = detail(session, [ticks], null);
+  expect(markdown).toContain('\n\n````\n{"command":"echo `date` ```x```"}\n````');
+});
+
 test("approvals without an offer say Needs approval (details unavailable)", () => {
   for (const offers of [[], "unavailable", [{ ...offer, ref: { target: { agentId: "zz" } } }]] as const) {
     expect(detail(session, offers as any, null).markdown).toContain("Needs approval (details unavailable)");
