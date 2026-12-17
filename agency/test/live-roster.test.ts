@@ -64,7 +64,21 @@ test("a row without views parses with an empty list and keeps only valid views",
   const live = { activity: "idle", handlerGeneration: "00000000-0000-4000-8000-000000000002", providerGeneration: "00000000-0000-4000-8000-000000000003", model: null, mode: null }
   assert.deepEqual(parseRosterRow({ ...base, live }).live!.views, [])
   const views = [{ nvim: "/x", tmux: null, focused: false }, { bad: true }, { nvim: "/y", tmux: { socket: "/s", pane: "12", session: null, window: null }, focused: true }]
-  assert.deepEqual(parseRosterRow({ ...base, live: { ...live, views } }).live!.views, [{ nvim: "/x", tmux: null, focused: false }])
+  assert.deepEqual(parseRosterRow({ ...base, live: { ...live, views } }).live!.views, [{ nvim: "/x", tmux: null, focused: false, jumpable: false }])
   const unsafe = [{ nvim: "/x/../etc/y", tmux: null, focused: false }, { nvim: "/x\ny", tmux: null, focused: false }, { nvim: "/x", tmux: { socket: "/s/../t", pane: "%1", session: null, window: null }, focused: false }]
   assert.deepEqual(parseRosterRow({ ...base, live: { ...live, views: unsafe } }).live!.views, [])
+})
+const rowBase = { agentId: "00000000-0000-4000-8000-000000000001", backendId: "codex-acp", cwd: "/tmp", createdAt: "2026-01-01T00:00:00.000Z", title: null, lastActivityAt: null }
+const liveBase = { activity: "idle", handlerGeneration: "00000000-0000-4000-8000-000000000002", providerGeneration: "00000000-0000-4000-8000-000000000003", model: null, mode: null }
+test("a devbox row without lastFocusedAt parses as null", () => {
+  assert.equal(parseRosterRow({ ...rowBase, live: liveBase }).live!.lastFocusedAt, null)
+  assert.equal(parseRosterRow({ ...rowBase, live: { ...liveBase, lastFocusedAt: "2026-12-16T10:00:00.000Z" } }).live!.lastFocusedAt, "2026-12-16T10:00:00.000Z")
+})
+test("a malformed lastFocusedAt parses as null", () => {
+  for (const bad of [null, 5, "", "not a time", "Tue Dec 16 2026 10:00:00 GMT+0000 (Coordinated Universal Time)"]) assert.equal(parseRosterRow({ ...rowBase, live: { ...liveBase, lastFocusedAt: bad } }).live!.lastFocusedAt, null, String(bad))
+})
+test("parseViews derives jumpable from the location and ignores a sent value", () => {
+  const tmux = { socket: "/private/tmp/tmux-501/default", pane: "%3", session: "main", window: 0 }
+  const views = [{ nvim: "/a", tmux, focused: true, jumpable: false }, { nvim: "/b", tmux: null, focused: false, jumpable: true }, { nvim: "/c", tmux: { ...tmux, socket: "/tmp/agency/entry-tmux.sock" }, focused: false }]
+  assert.deepEqual(parseRosterRow({ ...rowBase, live: { ...liveBase, views } }).live!.views.map(view => [view.nvim, view.jumpable]), [["/a", true], ["/b", false], ["/c", false]])
 })

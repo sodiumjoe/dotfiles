@@ -2,11 +2,15 @@ import { permissionKey, type PermissionRef } from "../agent/permission-types.js"
 import type { PermissionArbiter } from "../agent/permission-arbiter.js"
 import { absolutePath } from "../config/validate.js"
 import { randomUUID } from "node:crypto"
+import { basename } from "node:path"
 import type { JsonObject } from "../agent/session-config.js"
 import { AgentError, type AgentTuple } from "../agent/types.js"
 
 export type EditorLocation = { tmux: { socket: string; pane: string; session: string | null; window: number | null } | null; nvim: string }
-export type AgentView = EditorLocation & { focused: boolean }
+export type AgentView = EditorLocation & { focused: boolean; jumpable: boolean }
+export function isJumpable(location: EditorLocation): boolean {
+  return location.tmux !== null && basename(location.tmux.socket) === "default" && /^%[0-9]+$/.test(location.tmux.pane)
+}
 export function parseEditorLocation(raw: unknown): EditorLocation | null {
   const abs = (value: unknown): value is string => { try { absolutePath(value); return true } catch { return false } }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
@@ -27,6 +31,7 @@ export type PermissionBroker = {
   attached(target: AgentTuple): number
   promptAttached(target: AgentTuple): number
   focus(connectionId: string, agentIds: string[], location?: EditorLocation | null): void
+  focusedAgents(): string[]
   views(target: AgentTuple): AgentView[]
   focusAttached(target: AgentTuple): number
   messageAttached(target: AgentTuple): number
@@ -41,7 +46,7 @@ function declined(params: JsonObject): JsonObject {
   return { outcome: option ? { outcome: "selected", optionId: option.optionId! } : { outcome: "cancelled" } }
 }
 
-export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd?(target: AgentTuple): string; respond(target: AgentTuple, id: string | number, result: JsonObject): unknown }): PermissionBroker {
+export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd?(target: AgentTuple): string; respond(target: AgentTuple, id: string | number, result: JsonObject): unknown; focusChanged?: (agentIds: string[]) => void }): PermissionBroker {
   const requests = new Map<string, Request>(), clients = new Map<string, { client: PermissionClient; targets: Set<string>; offers: Map<string, Request> }>()
   const focused = new Map<string, Set<string>>(), locations = new Map<string, { location: EditorLocation; at: number }>()
   let clock = 0
@@ -73,7 +78,13 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
     if (key) attached.targets.delete(key)
     else clients.delete(connectionId)
   }
-  const forget = (connectionId: string, target?: AgentTuple): void => { if (!target) { focused.delete(connectionId); locations.delete(connectionId) } detach(connectionId, target) }
+  const changed = (agentIds: Iterable<string>): void => { const list = [...new Set(agentIds)]; if (list.length) input.focusChanged?.(list) }
+  const forget = (connectionId: string, target?: AgentTuple): void => {
+    const was = focused.get(connectionId), left = target ? (was?.has(target.agentId) ? [target.agentId] : []) : [...(was ?? [])]
+    if (!target) { focused.delete(connectionId); locations.delete(connectionId) }
+    detach(connectionId, target)
+    changed(left)
+  }
   input.routing?.subscribe(event => {
     if (event.kind !== "receipt" && event.kind !== "withdraw") return
     const ref = event.kind === "receipt" ? event.receipt.ref : event.ref
@@ -104,15 +115,25 @@ export function createPermissionBroker(input: { routing?: PermissionArbiter; cwd
     },
     attached(target) { let count = 0; for (const value of clients.values()) if (value.targets.has(tupleKey(target))) count++; return count },
     focus(connectionId, agentIds, location) {
+      const was = focused.get(connectionId)
       if (agentIds.length) focused.set(connectionId, new Set(agentIds)); else focused.delete(connectionId)
       if (location === null) locations.delete(connectionId)
       else if (location) locations.set(connectionId, { location, at: ++clock })
+      changed([...(was ?? []), ...agentIds])
+    },
+    focusedAgents() {
+      const found = new Set<string>()
+      for (const [connectionId, value] of clients) {
+        const agents = new Set([...value.targets].map(key => (JSON.parse(key) as string[])[0]))
+        for (const agentId of focused.get(connectionId) ?? []) if (agents.has(agentId)) found.add(agentId)
+      }
+      return [...found]
     },
     views(target) {
       const found: { view: AgentView; at: number }[] = []
       for (const [connectionId, value] of clients) {
         const stored = locations.get(connectionId)
-        if (stored && value.targets.has(tupleKey(target))) found.push({ view: { ...structuredClone(stored.location), focused: focused.get(connectionId)?.has(target.agentId) === true }, at: stored.at })
+        if (stored && value.targets.has(tupleKey(target))) found.push({ view: { ...structuredClone(stored.location), focused: focused.get(connectionId)?.has(target.agentId) === true, jumpable: isJumpable(stored.location) }, at: stored.at })
       }
       return found.sort((a, b) => Number(b.view.focused) - Number(a.view.focused) || b.at - a.at).map(entry => entry.view)
     },

@@ -12,7 +12,7 @@ import type { AgentView } from "../acp/permissions.js"
 import type { EchoFilter } from "./echo.js"
 
 export type Activity = "starting" | "idle" | "working" | "stopping"
-export type Attention = { pendingApprovals: number; editors: number; promptEditors: number; focusedEditors: number; views: AgentView[] }
+export type Attention = { pendingApprovals: number; editors: number; promptEditors: number; focusedEditors: number; views: AgentView[]; lastFocusedAt: string | null }
 export type LiveAgent = {
   agentId: string; backendId: ProviderId; cwd: string; origin: "new" | "import"; createdAt: string; tuple: AgentTuple
   phase: "starting" | "ready" | "stopping"; launched: Promise<void>; ready: Promise<LiveAgent>; stopped?: Promise<void>; controller: AbortController; conversation: Conversation; echo: EchoFilter
@@ -24,7 +24,7 @@ export type LiveTable = { get(agentId: string): LiveAgent | undefined; add(agent
 export function createLiveTable(): LiveTable {
   const agents = new Map<string, LiveAgent>(), waiters = new Set<() => void>()
   let version = 0
-  let attention: (agent: LiveAgent) => Attention = () => ({ pendingApprovals: 0, editors: 0, promptEditors: 0, focusedEditors: 0, views: [] })
+  let attention: (agent: LiveAgent) => Attention = () => ({ pendingApprovals: 0, editors: 0, promptEditors: 0, focusedEditors: 0, views: [], lastFocusedAt: null })
   const touch = (): void => {
     version++
     const woken = [...waiters]

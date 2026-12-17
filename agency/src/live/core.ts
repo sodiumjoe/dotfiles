@@ -3,6 +3,7 @@ import { createPermissionBroker, type EditorLocation, type PermissionClient } fr
 import { withNativeSession, withoutAgencyMetadata, type ProviderSession } from "../agent/acp.js"
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
 import type { NameStore } from "../names/store.js"
+import type { FocusTimes } from "./focus-times.js"
 import { readBackendConfig } from "../agent/backend-config.js"
 import { backendChoice } from "../agent/backend-selection.js"
 import type { LaunchContract } from "../agent/contracts.js"
@@ -34,7 +35,7 @@ import { stopAgent } from "./stop.js"
 export type StartRequest = { agentId: string; backendId?: ProviderId; cwd: string; settings?: RequestedSettings; model?: string; mode?: string; environment: LaunchEnvironment; nativeParams?: JsonObject }
 export type PromptResult = { state: "prompt"; agentId: string; submissionId: string; stopReason: StopReason; text: string }
 export type LiveObservation = ConversationObservation & { native: ProviderSession; backendId: ProviderId }
-export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; homes: SessionHomes; events?: EventLog; released?(agentId: string): Promise<void>; onForget?(agentId: string): Promise<void> }
+export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; focusTimes: FocusTimes; homes: SessionHomes; events?: EventLog; released?(agentId: string): Promise<void>; onForget?(agentId: string): Promise<void> }
 export type HandoffStatus = { fromGeneration: string; agents: string[]; pending: string[]; failed: Array<{ agentId: string } & RequestFailure> }
 export type LiveCoreDependencies = { processFactory?: typeof createAgentProcess; modelSource?: ModelSource; warmModels?: boolean }
 export type LiveCore = {
@@ -70,6 +71,7 @@ export type LiveCore = {
   detachPermissions(connectionId: string, target?: AgentTuple): void
   messageEditors(agentId: string): number
   focusEditors(connectionId: string, agentIds: string[], location?: EditorLocation | null): void
+  focusedAgents(): string[]
   permissionDecision(connectionId: string, requestId: string | number, result: JsonObject): Promise<boolean>
   submitAcp(target: AgentTuple, request: AcpSubmissionRequest, beforeAccepted?: () => Promise<void>): Promise<SubmissionReceipt>
   delivering<T>(agentId: string, run: () => Promise<T>): Promise<T>
@@ -102,8 +104,11 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     const agent = table.get(target.agentId)
     if (!agent?.owner || agent.phase !== "ready" || agent.tuple.providerGeneration !== target.providerGeneration) throw new AgentError("STALE_ATTACHMENT")
     return agent.owner.respond(requestId, result)
-  } })
-  table.useAttention(agent => ({ pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple), promptEditors: broker.promptAttached(agent.tuple), focusedEditors: broker.focusAttached(agent.tuple), views: broker.views(agent.tuple) }))
+  }, focusChanged: agentIds => input.focusTimes.touch(agentIds) })
+  table.useAttention(agent => {
+    const focusedEditors = broker.focusAttached(agent.tuple)
+    return { pendingApprovals: permissions.pending(agent.agentId), editors: broker.attached(agent.tuple), promptEditors: broker.promptAttached(agent.tuple), focusedEditors, views: broker.views(agent.tuple), lastFocusedAt: focusedEditors > 0 ? new Date().toISOString() : input.focusTimes.get(agent.agentId) }
+  })
   permissions.subscribe(event => { if (event.kind === "receipt" && event.receipt.state === "applied") events?.append({ type: "permission_decided", agentId: event.receipt.ref.target.agentId, optionId: event.receipt.optionId }) })
   let frozen = false, closed = false, handingOff = false, handoff: { fromGeneration: string; agents: HandoffAgent[]; pending: Set<string>; failed: Map<string, RequestFailure> } | undefined
 
@@ -355,6 +360,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
         const named = (await input.names.list()).has(agentId)
         if (!await roster.entry(agentId) && !named) throw missing(agentId)
         await input.index.remove(agentId)
+        input.focusTimes.forget(agentId)
         if (named) {
           await input.names.set(agentId, null)
           await input.released?.(agentId).catch(error => events?.append({ type: "name_release_failed", agentId, message: (error instanceof Error ? error.message : String(error)).slice(0, 512) }))
@@ -403,6 +409,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     async attachPermissions(target, client, current) { bound(target); if (current && !current()) throw new AgentError("STALE_ATTACHMENT"); broker.attach(target, client); table.touch() },
     detachPermissions: (connectionId, target) => { broker.detach(connectionId, target); table.touch() },
     focusEditors(connectionId, agentIds, location) { broker.focus(connectionId, agentIds, location); table.touch() },
+    focusedAgents: () => broker.focusedAgents(),
     messageEditors(agentId) { const agent = table.get(agentId); return agent?.phase === "ready" ? broker.messageAttached(agent.tuple) : 0 },
     permissionDecision: (connectionId, requestId, result) => broker.decision(connectionId, requestId, result),
     async submitAcp(target, request, beforeAccepted) { return bound(target).turns!.submitAcp(request, beforeAccepted) },

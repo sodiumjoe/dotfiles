@@ -3,6 +3,7 @@ import test from "node:test"
 import { readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
+import { until } from "./control-support.js"
 import { createAgentIndex } from "../src/agent/agent-index.js"
 
 const exists = (path: string) => readFile(path).then(() => true, () => false)
@@ -108,5 +109,38 @@ test("an unreadable handoff file restores nothing", async t => {
   assert.deepEqual([...(await live(f)).values()].map(row => row.live), [null, null])
   assert.equal(await exists(join(f.paths.persistentRoot, "handoff.json")), false)
   assert.ok((await f.events()).some(event => event.type === "handoff_unreadable"))
+  await f.verifyZeroSurvivors()
+})
+
+test("a session focused through a restart shows the shutdown time, and a shutdown that aborts keeps recording focus", async t => {
+  const f = await liveHandlerFixture(t), { agentId } = await f.start(), sessionId = "agency:" + agentId
+  await f.prompt(agentId, "hello")
+  const editor = await f.connect()
+  await editor.request("initialize", { protocolVersion: 1 })
+  await editor.request("session/load", { sessionId, cwd: f.workspace, mcpServers: [] })
+  const row = async () => (await live(f)).get(agentId)?.live
+  const focusedEditors = (count: number) => until(async () => (await row())?.focusedEditors === count ? true : undefined, 15000)
+  editor.notify("agency/focus", { sessionIds: [sessionId] })
+  await focusedEditors(1)
+  await f.pausePrompts()
+  const running = f.prompt(agentId, "slow")
+  await f.waitPrompt()
+  assert.equal((await f.handoff()).ok, false)
+  await f.releasePrompts()
+  await running
+  const clearedAt = Date.now()
+  editor.notify("agency/focus", { sessionIds: [] })
+  await focusedEditors(0)
+  assert.ok(Date.parse(String((await row())?.lastFocusedAt)) >= clearedAt)
+  editor.notify("agency/focus", { sessionIds: [sessionId] })
+  await focusedEditors(1)
+  await new Promise(resolve => setTimeout(resolve, 50))
+  const restartedAt = Date.now()
+  assert.equal((await f.handoff()).ok, true)
+  await f.restart()
+  assert.deepEqual((await f.settledHandoff()).failed, [])
+  const restored = await row()
+  assert.equal(restored?.focusedEditors, 0)
+  assert.ok(Date.parse(String(restored?.lastFocusedAt)) >= restartedAt, String(restored?.lastFocusedAt))
   await f.verifyZeroSurvivors()
 })

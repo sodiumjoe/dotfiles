@@ -3,7 +3,7 @@ import test from "node:test"
 import { randomUUID } from "node:crypto"
 import { readFile, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { createPermissionBroker } from "../src/acp/permissions.js"
+import { createPermissionBroker, isJumpable, type EditorLocation } from "../src/acp/permissions.js"
 import type { JsonObject } from "../src/agent/session-config.js"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
@@ -148,10 +148,10 @@ test("an editor's reported location appears in its agent's views and clears when
   const tmux = { socket: "/tmp/tmux-501/default", pane: "%12", session: "main", window: 4 }
   a.notify("agency/focus", { sessionIds: [sessionId], location: { tmux, nvim: "/tmp/nvim.sock" } })
   await focusCount(b, sessionId, 1)
-  assert.deepEqual(await viewsOf(b, sessionId), [{ tmux, nvim: "/tmp/nvim.sock", focused: true }])
+  assert.deepEqual(await viewsOf(b, sessionId), [{ tmux, nvim: "/tmp/nvim.sock", focused: true, jumpable: true }])
   a.notify("agency/focus", { sessionIds: [] })
   await focusCount(b, sessionId, 0)
-  assert.deepEqual(await viewsOf(b, sessionId), [{ tmux, nvim: "/tmp/nvim.sock", focused: false }])
+  assert.deepEqual(await viewsOf(b, sessionId), [{ tmux, nvim: "/tmp/nvim.sock", focused: false, jumpable: true }])
   a.close()
   await eventually(async () => (await viewsOf(b, sessionId) as unknown[]).length === 0)
   await f.verifyZeroSurvivors()
@@ -166,5 +166,59 @@ test("a malformed location clears the stored one", async t => {
   a.notify("agency/focus", { sessionIds: [], location: { tmux: { pane: 5 }, nvim: 1 } })
   await focusCount(b, sessionId, 0)
   assert.deepEqual(await viewsOf(b, sessionId), [])
+  await f.verifyZeroSurvivors()
+})
+const tuple = () => ({ agentId: randomUUID(), handlerGeneration: randomUUID(), providerGeneration: randomUUID() })
+const sorted = (agentIds: string[]) => [...agentIds].sort()
+test("focusChanged reports agents entering and leaving focus", () => {
+  const calls: string[][] = [], broker = createPermissionBroker({ respond: () => undefined, focusChanged: agentIds => calls.push(sorted(agentIds)) })
+  const a = tuple(), b = tuple(), connectionId = randomUUID()
+  broker.attach(a, { connectionId, send: () => undefined }); broker.attach(b, { connectionId, send: () => undefined })
+  broker.focus(connectionId, [a.agentId])
+  assert.deepEqual(broker.focusedAgents(), [a.agentId])
+  broker.focus(connectionId, [b.agentId])
+  assert.deepEqual(broker.focusedAgents(), [b.agentId])
+  broker.detach(connectionId)
+  assert.deepEqual(calls, [[a.agentId], sorted([a.agentId, b.agentId]), [b.agentId]])
+  assert.deepEqual(broker.focusedAgents(), [])
+})
+test("a target detach of a focused agent reports it", () => {
+  const calls: string[][] = [], broker = createPermissionBroker({ respond: () => undefined, focusChanged: agentIds => calls.push(sorted(agentIds)) })
+  const focused = tuple(), other = tuple(), connectionId = randomUUID()
+  broker.attach(focused, { connectionId, send: () => undefined }); broker.attach(other, { connectionId, send: () => undefined })
+  broker.focus(connectionId, [focused.agentId])
+  calls.length = 0
+  broker.detach(connectionId, other)
+  assert.deepEqual(calls, [])
+  broker.detach(connectionId, focused)
+  assert.deepEqual(calls, [[focused.agentId]])
+  assert.deepEqual(broker.focusedAgents(), [])
+})
+test("views carry jumpable", () => {
+  const broker = createPermissionBroker({ respond: () => undefined }), target = tuple()
+  const cases: Array<[EditorLocation, boolean]> = [
+    [{ tmux: { socket: "/tmp/tmux-501/default", pane: "%3", session: "main", window: 1 }, nvim: "/tmp/a.sock" }, true],
+    [{ tmux: { socket: "/tmp/agency/entry-tmux.sock", pane: "%3", session: null, window: null }, nvim: "/tmp/b.sock" }, false],
+    [{ tmux: null, nvim: "/tmp/c.sock" }, false],
+  ]
+  for (const [location] of cases) { const connectionId = randomUUID(); broker.attach(target, { connectionId, send: () => undefined }); broker.focus(connectionId, [], location) }
+  assert.deepEqual(Object.fromEntries(broker.views(target).map(view => [view.nvim, view.jumpable])), Object.fromEntries(cases.map(([location, jumpable]) => [location.nvim, jumpable])))
+  for (const [location, jumpable] of cases) assert.equal(isJumpable(location), jumpable)
+})
+test("the roster shows when a session was last focused and keeps it after focus clears", async t => {
+  const f = await liveHandlerFixture(t), a = await f.connect(), b = await f.connect()
+  await a.request("initialize", { protocolVersion: 1 }); await b.request("initialize", { protocolVersion: 1 })
+  const s = await a.request("session/new", { cwd: f.workspace, mcpServers: [] }), sessionId = String(s.sessionId)
+  const focusedAt = Date.now()
+  a.notify("agency/focus", { sessionIds: [sessionId] })
+  await focusCount(b, sessionId, 1)
+  const shown = Date.parse(String((await focusRow(b, sessionId)).lastFocusedAt))
+  assert.ok(shown >= focusedAt && shown <= Date.now(), String(shown))
+  const clearedAt = Date.now()
+  a.notify("agency/focus", { sessionIds: [] })
+  await focusCount(b, sessionId, 0)
+  const kept = (await focusRow(b, sessionId)).lastFocusedAt
+  assert.equal(typeof kept, "string")
+  assert.ok(Date.parse(String(kept)) >= clearedAt, String(kept))
   await f.verifyZeroSurvivors()
 })
