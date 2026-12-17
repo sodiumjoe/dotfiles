@@ -13,6 +13,7 @@ import { processBirthStart, sameProcess, sameProcessGeneration, type HandlerInsp
 import { DarwinObservationUnavailable } from "../platform/darwin.js"
 import { LinuxObservationUnavailable } from "../platform/linux.js"
 import { REQUEST_COMMANDS, REQUEST_HELP, runRequests } from "./requests.js"
+import { runSwitch } from "./switch.js"
 import { exchangeLive, type LiveReply, type LiveRequest } from "../live/protocol.js"
 import type { SessionHomes } from "../agent/excerpt.js"
 
@@ -111,6 +112,7 @@ export async function runControl(argv: readonly string[], dependencies: ControlD
   if (argv[0] === "restart") return runRestart(argv, dependencies, runControl)
   if (REQUEST_COMMANDS.includes(argv[0] ?? "")) return runRequests(argv, dependencies)
   if (argv[0] === "host") return runHostClient(argv, dependencies)
+  if (argv[0] === "switch") return runSwitch(argv, dependencies)
   const requestId = randomUUID()
   let generation: string | null = null, commandId: string | undefined
   const json = argv.includes("--json")

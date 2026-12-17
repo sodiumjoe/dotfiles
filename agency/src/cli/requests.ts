@@ -34,6 +34,7 @@ export const REQUEST_HELP = [
   "send AGENT < text (send a message to any agent on any host; runs inside an Agency agent)",
   "reply MESSAGE_ID [--final] < text (reply to a message you received; --final closes it)",
   "messages | messages close MESSAGE_ID (list your open messages, or give up on one you sent)",
+  "switch AGENT_ID (jump to where a live session is open in tmux and show it there; laptop only)",
 ]
 const MESSAGE_OPS = ["send", "reply", "messages", "message-close"]
 const MESSAGES_USAGE = "messages or agy messages close MESSAGE_ID"
@@ -66,10 +67,14 @@ function messageCaller(): string {
 }
 
 export async function runRequests(argv: readonly string[], deps: ControlDependencies): Promise<number> {
+  return respond(argv, deps, () => perform(argv, deps))
+}
+
+export async function respond(argv: readonly string[], deps: ControlDependencies, work: () => Promise<unknown>): Promise<number> {
   const json = argv.includes("--json")
   const emit = (value: object): void => deps.stdout(JSON.stringify({ protocol: REQUEST_PROTOCOL, ...value }, null, json ? undefined : 2) + "\n")
   try {
-    emit({ ok: true, result: await perform(argv, deps) })
+    emit({ ok: true, result: await work() })
     return 0
   } catch (error) {
     const failure = requestFailure(error instanceof AgentError && error.code === "USAGE" ? new RequestError("INVALID", "input must be noninteractive JSON or text on stdin") : error)
