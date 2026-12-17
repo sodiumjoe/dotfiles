@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { parseSwitch, runSwitch } from "./switch";
+import { execAgy, parseSwitch, runSwitch } from "./switch";
 
 const ok = (outcome: string) =>
   JSON.stringify({
@@ -74,4 +74,14 @@ test("runSwitch runs agy switch with the fixed PATH and parses output from a fai
     "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
   );
   expect(calls[0].env.HOME).toBe(process.env.HOME);
+});
+
+test("a switch killed for the timeout says it timed out", async () => {
+  const result = await runSwitch("a1", (_file, _args, env) =>
+    execAgy("/bin/sleep", ["5"], env, 50),
+  );
+  expect(result).toEqual({
+    ok: false,
+    message: "Could not switch: agy switch timed out",
+  });
 });

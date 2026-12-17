@@ -5,24 +5,37 @@ import { join } from "node:path";
 export type SwitchResult =
   { ok: true; notShown: boolean } | { ok: false; message: string };
 
+type Output = { stdout: string; stderr: string; timedOut?: boolean };
+
 type Run = (
   file: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-) => Promise<{ stdout: string; stderr: string }>;
+) => Promise<Output>;
 
 const PATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 const UPDATE = "Update Agency (agy switch failed)";
+const TIMEOUT_MS = 30000;
 
-function execAgy(
+export function execAgy(
   file: string,
   args: string[],
   env: NodeJS.ProcessEnv,
-): Promise<{ stdout: string; stderr: string }> {
+  timeoutMs = TIMEOUT_MS,
+): Promise<Output> {
   return new Promise((resolve) => {
-    execFile(file, args, { env }, (_error, stdout, stderr) => {
-      resolve({ stdout: String(stdout ?? ""), stderr: String(stderr ?? "") });
-    });
+    execFile(
+      file,
+      args,
+      { env, timeout: timeoutMs },
+      (error, stdout, stderr) => {
+        resolve({
+          stdout: String(stdout ?? ""),
+          stderr: String(stderr ?? ""),
+          timedOut: error?.killed === true,
+        });
+      },
+    );
   });
 }
 
@@ -53,10 +66,12 @@ export async function runSwitch(
   agentId: string,
   run: Run = execAgy,
 ): Promise<SwitchResult> {
-  const { stdout, stderr } = await run(
+  const { stdout, stderr, timedOut } = await run(
     join(homedir(), "bin", "agy"),
     ["switch", agentId, "--json"],
     { ...process.env, PATH },
   );
+  if (timedOut)
+    return { ok: false, message: "Could not switch: agy switch timed out" };
   return parseSwitch(stdout, stderr);
 }
