@@ -26,19 +26,19 @@ export async function switchTo(target: SwitchTarget, deps: { run: Run; inTmux: b
   const laptop = async (pane: string): Promise<void> => {
     let client: string | null = null
     if (!deps.inTmux) {
-      const session = (await step("tmux display", ["tmux", "display", "-p", "-t", pane, "#{session_name}"])).replace(/\n$/, "")
-      client = chooseClient(await step("tmux list-clients", ["tmux", "list-clients", "-F", CLIENTS]), session)
+      const session = (await step("tmux display", ["tmux", "-u", "display", "-p", "-t", pane, "#{session_name}"])).replace(/\n$/, "")
+      client = chooseClient(await step("tmux list-clients", ["tmux", "-u", "list-clients", "-F", CLIENTS]), session)
       if (client === null) throw new RequestError("UNAVAILABLE", "No tmux client attached")
     }
-    await step("tmux switch-client", ["tmux", "switch-client", ...(client === null ? [] : ["-c", client]), "-t", pane])
-    await step("tmux select-window", ["tmux", "select-window", "-t", pane])
-    await step("tmux select-pane", ["tmux", "select-pane", "-t", pane])
+    await step("tmux switch-client", ["tmux", "-u", "switch-client", ...(client === null ? [] : ["-c", client]), "-t", pane])
+    await step("tmux select-window", ["tmux", "-u", "select-window", "-t", pane])
+    await step("tmux select-pane", ["tmux", "-u", "select-pane", "-t", pane])
   }
   if (target.hostname === null) {
     await laptop(tmux.pane)
     return show(["nvim", "--server", target.view.nvim, "--remote-expr", expression(target.agentId)])
   }
-  const found = laptopPane(await step("tmux list-panes", ["tmux", "list-panes", "-a", "-F", LIST]), target.hostname)
+  const found = laptopPane(await step("tmux list-panes", ["tmux", "-u", "list-panes", "-a", "-F", LIST]), target.hostname)
   if (!found) throw new RequestError("UNAVAILABLE", "No open window for " + target.label)
   await laptop(found.pane)
   await step("devbox tmux", sshArgv(found.control, target.hostname, remoteTmux(tmux.socket, tmux.pane)))

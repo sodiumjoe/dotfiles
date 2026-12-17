@@ -20,7 +20,7 @@ const listFormat = "#{pane_id}\t#{@remote_host}\t#{@remote_control_path}\t#{wind
 const forbidden = ["prefix", "key-table", "nest", "unnest", "send-keys"]
 const expression = (agentId: string): string => "luaeval('require(\"sodium.agency\").show_agent(_A)', '" + agentId + "')"
 const ssh = (remote: string): string[] => ["ssh", "-n", "-S", "/Users/me/.ssh/cm-obs", "-o", "ControlMaster=no", "-o", "ProxyCommand=false", "-o", "BatchMode=yes", hostname, remote]
-const tmux = (pane: string): string[][] => [["tmux", "switch-client", "-t", pane], ["tmux", "select-window", "-t", pane], ["tmux", "select-pane", "-t", pane]]
+const tmux = (pane: string): string[][] => [["tmux", "-u", "switch-client", "-t", pane], ["tmux", "-u", "select-window", "-t", pane], ["tmux", "-u", "select-pane", "-t", pane]]
 
 function laptopTarget(): SwitchTarget {
   return { agentId: laptopId, hostname: null, label: "laptop", view: { tmux: { socket: "/private/tmp/tmux-501/default", pane: "%12", session: "main", window: 4 }, nvim: "/tmp/nvim.12.sock", focused: true, jumpable: true } }
@@ -47,7 +47,7 @@ function harness(respond?: (argv: string[]) => Answer) {
     argvs.push([...argv])
     const answer = respond?.(argv)
     if (answer) return answer
-    if (argv[0] === "tmux" && argv[1] === "list-panes") return { code: 0, stdout: defaultPanes }
+    if (argv[0] === "tmux" && argv[2] === "list-panes") return { code: 0, stdout: defaultPanes }
     if (argv[0] === "nvim" || argv[0] === "ssh" && argv.at(-1)!.includes("bin/nvim")) return { code: 0, stdout: "true\n" }
     return { code: 0, stdout: "" }
   }
@@ -60,13 +60,13 @@ async function attempt(target: SwitchTarget, respond?: (argv: string[]) => Answe
     return { argvs: h.argvs, outcome: null, error: { code: error.code, message: error.message } }
   }
 }
-const clients = (session: string, list: string[]) => (argv: string[]): Answer => argv[1] === "display" ? { code: 0, stdout: session + "\n" } : argv[1] === "list-clients" ? { code: 0, stdout: lines(list) } : undefined
+const clients = (session: string, list: string[]) => (argv: string[]): Answer => argv[2] === "display" ? { code: 0, stdout: session + "\n" } : argv[2] === "list-clients" ? { code: 0, stdout: lines(list) } : undefined
 
 const scenarios = {
   laptop: () => attempt(laptopTarget()),
   devbox: () => attempt(devboxTarget()),
-  noWindow: () => attempt(devboxTarget(), argv => argv[1] === "list-panes" ? { code: 0, stdout: lines(["%22\t" + hostname + "\t/Users/me/.ssh/cm-obs\t300\tzsh"]) } : undefined),
-  failedTmux: () => attempt(laptopTarget(), argv => argv[1] === "select-window" ? { code: 1, stdout: "" } : undefined),
+  noWindow: () => attempt(devboxTarget(), argv => argv[2] === "list-panes" ? { code: 0, stdout: lines(["%22\t" + hostname + "\t/Users/me/.ssh/cm-obs\t300\tzsh"]) } : undefined),
+  failedTmux: () => attempt(laptopTarget(), argv => argv[2] === "select-window" ? { code: 1, stdout: "" } : undefined),
   falseShow: () => attempt(laptopTarget(), argv => argv[0] === "nvim" ? { code: 0, stdout: "false\n" } : undefined),
   falseDevboxShow: () => attempt(devboxTarget(), argv => argv[0] === "ssh" && argv.at(-1)!.includes("bin/nvim") ? { code: 0, stdout: "v:null\n" } : undefined),
   outside: () => attempt(laptopTarget(), clients("main", ["/dev/ttys001\tother\t900", "/dev/ttys002\tmain\t100", "/dev/ttys003\tmain\t50"]), false),
@@ -81,7 +81,7 @@ test("a laptop row selects its pane and shows the session", async () => {
 
 test("a devbox row goes through the laptop pane and the control connection", async () => {
   const result = await scenarios.devbox()
-  assert.deepEqual(result.argvs, [["tmux", "list-panes", "-a", "-F", listFormat], ...tmux("%21"),
+  assert.deepEqual(result.argvs, [["tmux", "-u", "list-panes", "-a", "-F", listFormat], ...tmux("%21"),
     ssh(`"$HOME"/bin/tmux -S '/tmp/tmux-1000/default' select-window -t '%3' \\; select-pane -t '%3'`),
     ssh(`"$HOME"/bin/nvim --server '/tmp/nvim.3.sock' --remote-expr '` + expression(devboxId).replaceAll("'", "'\\''") + "'")])
   assert.equal(result.outcome, "switched")
@@ -123,9 +123,9 @@ test("the remote command string is quoted for the remote shell", async t => {
 
 test("no laptop window for the box fails with No open window for obs", async () => {
   const result = await scenarios.noWindow()
-  assert.deepEqual(result.argvs, [["tmux", "list-panes", "-a", "-F", listFormat]])
+  assert.deepEqual(result.argvs, [["tmux", "-u", "list-panes", "-a", "-F", listFormat]])
   assert.deepEqual(result.error, { code: "UNAVAILABLE", message: "No open window for obs" })
-  assert.deepEqual((await attempt(devboxTarget(), argv => argv[1] === "list-panes" ? { code: 1, stdout: "" } : undefined)).error, { code: "FAILED", message: "Could not switch: tmux list-panes" })
+  assert.deepEqual((await attempt(devboxTarget(), argv => argv[2] === "list-panes" ? { code: 1, stdout: "" } : undefined)).error, { code: "FAILED", message: "Could not switch: tmux list-panes" })
 })
 
 test("a failed tmux command fails with Could not switch: tmux select-window", async () => {
@@ -176,20 +176,20 @@ test("no command changes nesting", async () => {
 
 test("outside tmux the client attached to the pane's session is targeted", async () => {
   const result = await scenarios.outside()
-  assert.deepEqual(result.argvs, [["tmux", "display", "-p", "-t", "%12", "#{session_name}"], ["tmux", "list-clients", "-F", "#{client_name}\t#{client_session}\t#{client_activity}"],
-    ["tmux", "switch-client", "-c", "/dev/ttys002", "-t", "%12"], ...tmux("%12").slice(1), ["nvim", "--server", "/tmp/nvim.12.sock", "--remote-expr", expression(laptopId)]])
+  assert.deepEqual(result.argvs, [["tmux", "-u", "display", "-p", "-t", "%12", "#{session_name}"], ["tmux", "-u", "list-clients", "-F", "#{client_name}\t#{client_session}\t#{client_activity}"],
+    ["tmux", "-u", "switch-client", "-c", "/dev/ttys002", "-t", "%12"], ...tmux("%12").slice(1), ["nvim", "--server", "/tmp/nvim.12.sock", "--remote-expr", expression(laptopId)]])
   assert.equal(result.outcome, "switched")
   const elsewhere = await attempt(laptopTarget(), clients("main", ["/dev/ttys001\tother\t900", "/dev/ttys004\tthird\t950"]), false)
-  assert.deepEqual(elsewhere.argvs[2], ["tmux", "switch-client", "-c", "/dev/ttys004", "-t", "%12"])
-  assert.deepEqual((await scenarios.outsideDevbox()).argvs.slice(1, 4), [["tmux", "display", "-p", "-t", "%21", "#{session_name}"], ["tmux", "list-clients", "-F", "#{client_name}\t#{client_session}\t#{client_activity}"], ["tmux", "switch-client", "-c", "/dev/ttys001", "-t", "%21"]])
+  assert.deepEqual(elsewhere.argvs[2], ["tmux", "-u", "switch-client", "-c", "/dev/ttys004", "-t", "%12"])
+  assert.deepEqual((await scenarios.outsideDevbox()).argvs.slice(1, 4), [["tmux", "-u", "display", "-p", "-t", "%21", "#{session_name}"], ["tmux", "-u", "list-clients", "-F", "#{client_name}\t#{client_session}\t#{client_activity}"], ["tmux", "-u", "switch-client", "-c", "/dev/ttys001", "-t", "%21"]])
 })
 
 test("outside tmux with no client fails with No tmux client attached", async () => {
-  const result = await attempt(laptopTarget(), argv => argv[1] === "display" ? { code: 0, stdout: "main\n" } : undefined, false)
+  const result = await attempt(laptopTarget(), argv => argv[2] === "display" ? { code: 0, stdout: "main\n" } : undefined, false)
   assert.equal(result.argvs.length, 2)
   assert.deepEqual(result.error, { code: "UNAVAILABLE", message: "No tmux client attached" })
-  assert.deepEqual((await attempt(laptopTarget(), argv => argv[1] === "display" ? { code: 1, stdout: "" } : undefined, false)).error, { code: "FAILED", message: "Could not switch: tmux display" })
-  assert.deepEqual((await attempt(laptopTarget(), argv => argv[1] === "list-clients" ? { code: 1, stdout: "" } : undefined, false)).error, { code: "FAILED", message: "Could not switch: tmux list-clients" })
+  assert.deepEqual((await attempt(laptopTarget(), argv => argv[2] === "display" ? { code: 1, stdout: "" } : undefined, false)).error, { code: "FAILED", message: "Could not switch: tmux display" })
+  assert.deepEqual((await attempt(laptopTarget(), argv => argv[2] === "list-clients" ? { code: 1, stdout: "" } : undefined, false)).error, { code: "FAILED", message: "Could not switch: tmux list-clients" })
 })
 
 test("findTarget reports not-found and not-open", () => {
