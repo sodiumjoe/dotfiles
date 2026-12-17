@@ -1,0 +1,58 @@
+import { expect, test } from "vitest";
+import { detail, type PermissionOffer } from "./detail";
+import type { Session } from "./rows";
+
+const session: Session = {
+  agentId: "a1",
+  title: "Fix bug",
+  host: "laptop",
+  hostId: null,
+  focusedNow: false,
+  state: "approval",
+  approvals: 1,
+  mark: "jumpable",
+  lastFocusedAt: "2026-12-16T11:00:00Z",
+  createdAt: "2026-12-15T09:30:00Z",
+  lastActivityAt: "2026-12-16T11:30:00Z",
+  where: "laptop window 3",
+  model: "opus",
+  mode: "default",
+  cwd: "/work/repo",
+};
+
+const offer: PermissionOffer = { ref: { target: { agentId: "a1" } }, title: "Run command", subject: { command: "rm -rf build" } };
+
+test("a pending offer is shown", () => {
+  const other: PermissionOffer = { ref: { target: { agentId: "zz" } }, title: "Other", subject: {} };
+  const { markdown } = detail(session, [other, offer], null);
+  expect(markdown).toContain("Run command");
+  expect(markdown).toContain('{"command":"rm -rf build"}');
+  expect(markdown).not.toContain("Other");
+});
+
+test("approvals without an offer say Needs approval (details unavailable)", () => {
+  for (const offers of [[], "unavailable", [{ ...offer, ref: { target: { agentId: "zz" } } }]] as const) {
+    expect(detail(session, offers as any, null).markdown).toContain("Needs approval (details unavailable)");
+  }
+  expect(detail({ ...session, approvals: 0 }, [], null).markdown).not.toContain("Needs approval");
+});
+
+test("the excerpt is quoted", () => {
+  const { markdown } = detail({ ...session, approvals: 0 }, [], {
+    turns: [
+      { role: "user", text: "fix it\nplease" },
+      { role: "agent", text: "done" },
+    ],
+    reason: null,
+  });
+  expect(markdown).toContain("**You**\n\n> fix it\n> please");
+  expect(markdown).toContain("**Agent**\n\n> done");
+});
+
+test("metadata lists the labels in order", () => {
+  const { metadata } = detail(session, [], null);
+  expect(metadata.map((m) => m.label)).toEqual(["State", "Host", "Open in", "Model", "Mode", "Directory", "Last focused", "Last active", "Started"]);
+  expect(metadata[0].text).toBe("Needs approval");
+  expect(metadata[2].text).toBe("laptop window 3");
+  expect(metadata[8].text).toBe("2026-12-15 09:30 UTC");
+});
