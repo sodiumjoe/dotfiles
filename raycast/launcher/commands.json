@@ -8,5 +8,10 @@
     "title": "Switch Windows",
     "deeplink": "raycast://extensions/raycast/navigation/switch-windows",
     "keywords": ["windows"]
+  },
+  {
+    "title": "Agency Sessions",
+    "deeplink": "raycast://extensions/sodiumjoe/agency/agency-sessions",
+    "keywords": ["agency", "agents", "sessions", "switch"]
   }
 ]
