@@ -14,6 +14,7 @@ import type { MessageRow, SendResult } from "../messaging/commands.js"
 import { BAD_MESSAGE_REF, EMPTY_TEXT, MESSAGE_TEXT_BYTES, SEND_TIMEOUT_MS, TEXT_TOO_LARGE } from "../messaging/model.js"
 import { parseRequestFailure, RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import type { ModelListing } from "./models.js"
+import type { RemoteHost } from "../hosts/remote-rosters.js"
 import type { RosterRow, Transcript } from "./roster.js"
 
 export const REQUEST_PROTOCOL = "agency-request/1" as const
@@ -24,7 +25,7 @@ export type LiveOperation =
   | { op: "prompt"; agentId: string; text: string; environment: LaunchEnvironment; submissionId?: string }
   | { op: "set"; agentId: string; setting: string; value: string | boolean }
   | { op: "excerpt"; agentId: string; turns: number }
-  | { op: "agents" | "models" | "permissions" }
+  | { op: "agents" | "models" | "permissions" | "sessions" }
   | { op: "decide"; ref: PermissionRef; optionId: string }
   | { op: "delegate"; action: "start" | "ask" | "stop" | "list"; callerAgentId: string; cwd: string; task?: string; ref?: string; backendId?: ProviderId; model?: string; mode?: string; childId?: string; text?: string }
   | { op: "resolve"; target: string }
@@ -34,7 +35,7 @@ export type LiveOperation =
   | { op: "messages"; callerAgentId: string }
   | { op: "message-close"; callerAgentId: string; messageId: string }
 export type LiveRequest = { protocol: typeof REQUEST_PROTOCOL; requestId: string } & LiveOperation
-export type LiveResult = { state: "agent"; agent: RosterRow } | PromptResult | { state: "agents"; handlerGeneration: string; agents: RosterRow[]; handoff?: HandoffStatus }
+export type LiveResult = { state: "agent"; agent: RosterRow } | PromptResult | { state: "agents"; handlerGeneration: string; agents: RosterRow[]; handoff?: HandoffStatus } | { state: "sessions"; agents: RosterRow[]; hosts: RemoteHost[] }
   | { state: "forgotten"; agentId: string } | ConversationExcerpt | Transcript
   | { state: "models"; defaultBackendId: ProviderId; backends: ModelListing[] } | { state: "permissions"; snapshot: PermissionSnapshot } | { state: "permission"; receipt: PermissionReceipt }
   | { state: "delegate"; value: JsonObject } | { state: "resolved"; agent: AgentAddress } | { state: "named"; agent: AgentAddress }
@@ -84,7 +85,7 @@ export function parseLiveRequest(raw: unknown): LiveRequest {
       if (typeof v.turns !== "number" || !Number.isInteger(v.turns) || v.turns < 1 || v.turns > 8) invalid("turns must be an integer from 1 to 8")
       return { ...base, op: "excerpt", agentId: agent(), turns: v.turns }
     }
-    if (v.op === "agents" || v.op === "models" || v.op === "permissions") { fields([]); return { ...base, op: v.op } }
+    if (v.op === "agents" || v.op === "models" || v.op === "permissions" || v.op === "sessions") { fields([]); return { ...base, op: v.op } }
     if (v.op === "decide") { fields(["ref", "optionId"]); return { ...base, op: "decide", ref: parsePermissionRef(v.ref), optionId: name(v.optionId, "optionId") } }
     if (v.op === "delegate") {
       const action = v.action, child = (): string => uuid(v.childId, "childId")
@@ -126,7 +127,7 @@ export function parseLiveReply(raw: unknown, request: LiveRequest): LiveReply {
   return { protocol: REQUEST_PROTOCOL, requestId: request.requestId, ok: true, result: object(v.result) as LiveResult }
 }
 
-export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : op === "send" ? SEND_TIMEOUT_MS : ["agents", "permissions", "excerpt", "transcript", "resolve", "name", "reply", "messages", "message-close"].includes(op) ? 10000 : 300000 }
+export function liveTimeout(op: LiveOperation["op"]): number { return op === "prompt" ? 0 : op === "send" ? SEND_TIMEOUT_MS : ["agents", "sessions", "permissions", "excerpt", "transcript", "resolve", "name", "reply", "messages", "message-close"].includes(op) ? 10000 : 300000 }
 
 export async function exchangeLive(socket: Socket, request: LiveRequest, timeoutMs = liveTimeout(request.op)): Promise<LiveReply> {
   try {

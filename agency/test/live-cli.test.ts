@@ -255,3 +255,15 @@ test("a Handler that predates messaging is reported with the restart step", asyn
   assert.equal(code, 69)
   assert.deepEqual(JSON.parse(output).error, { code: "UNAVAILABLE", message: PRE_MESSAGES_HANDLER })
 })
+
+test("sessions returns live local rows and remote hosts", async t => {
+  const f = await liveHandlerFixture(t), liveId = randomUUID(), stoppedId = randomUUID()
+  await f.start({ agentId: liveId })
+  await f.start({ agentId: stoppedId })
+  await f.stop(stoppedId)
+  const result = await f.request({ op: "sessions" })
+  assert.equal(result.state, "sessions")
+  const sessions = result as { agents: { agentId: string }[]; hosts: unknown[] }
+  assert.deepEqual([sessions.agents.map(row => row.agentId), sessions.hosts], [[liveId], []])
+  await f.verifyZeroSurvivors()
+})
