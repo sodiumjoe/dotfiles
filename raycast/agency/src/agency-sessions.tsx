@@ -10,7 +10,7 @@ import {
   Toast,
   type Image,
 } from "@raycast/api";
-import { showFailureToast } from "@raycast/utils";
+import { showFailureToast, useCachedState } from "@raycast/utils";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { useEffect, useRef, useState } from "react";
@@ -91,6 +91,18 @@ export default function Command() {
   const [unavailable, setUnavailable] = useState<Unavailable[]>([]);
   const [down, setDown] = useState(false);
   const [selectedId, setSelectedId] = useState<string>();
+  const [showingDetail, setShowingDetail] = useCachedState(
+    "showing-detail",
+    false,
+  );
+  const toggleDetail = (
+    <Action
+      title={showingDetail ? "Hide Details" : "Show Details"}
+      icon={Icon.Sidebar}
+      shortcut={{ modifiers: ["cmd"], key: "d" }}
+      onAction={() => setShowingDetail(!showingDetail)}
+    />
+  );
   const [offers, setOffers] = useState<Offers>({ list: [], loading: true });
   const [excerpts, setExcerpts] = useState<Record<string, ConversationExcerpt>>(
     {},
@@ -294,7 +306,7 @@ export default function Command() {
 
   return (
     <List
-      isShowingDetail
+      isShowingDetail={showingDetail}
       isLoading={list === null}
       selectedItemId={selectedId}
       onSelectionChange={(id) => {
@@ -315,7 +327,7 @@ export default function Command() {
             key={session.agentId}
             id={session.agentId}
             title={session.title}
-            subtitle={session.host}
+            subtitle={showingDetail ? undefined : session.host}
             keywords={[session.host]}
             icon={STATE_ICON[session.state]}
             accessories={accessories(session)}
@@ -336,15 +348,16 @@ export default function Command() {
               />
             }
             actions={
-              session.mark === "jumpable" && session.state !== "ended" ? (
-                <ActionPanel>
+              <ActionPanel>
+                {session.mark === "jumpable" && session.state !== "ended" ? (
                   <Action
                     title="Switch to Session"
                     icon={Icon.ArrowRight}
                     onAction={() => switchTo(session)}
                   />
-                </ActionPanel>
-              ) : undefined
+                ) : null}
+                {toggleDetail}
+              </ActionPanel>
             }
           />
         );
@@ -357,8 +370,11 @@ export default function Command() {
           subtitle="Unavailable"
           icon={{ source: Icon.WifiDisabled, tintColor: Color.SecondaryText }}
           detail={
-            <List.Item.Detail markdown={`# ${entry.host}\n\n${entry.reason}`} />
+            <List.Item.Detail
+              markdown={`**${entry.host}**\n\n${entry.reason}`}
+            />
           }
+          actions={<ActionPanel>{toggleDetail}</ActionPanel>}
         />
       ))}
     </List>

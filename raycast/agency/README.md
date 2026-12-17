@@ -15,7 +15,7 @@ Each row shows:
 - The time since the session was last focused, or since it started if it has never been focused.
 - An editor mark: the Neovim icon when the session is open in a Neovim pane it can switch to, a grey Neovim icon when it is open only in a Neovim it can't switch to, such as one outside tmux, and nothing when no editor has it open.
 
-The detail pane shows the pending approval requests, the last two turns of the conversation, and the state, host, pane, model, mode, directory and times. Devboxes that can't be reached are listed after the sessions, with the reason in their detail pane.
+The detail pane is hidden by default, so titles get the full width. Cmd+D shows or hides it, and Raycast remembers the choice. It shows the pending approval requests, the last two turns of the conversation, and the state, host, pane, model, mode, directory and times. Devboxes that can't be reached are listed after the sessions, with the reason in their detail pane.
 
 ## Switching
 

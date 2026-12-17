@@ -48,7 +48,7 @@ export function detail(
   offers: PermissionOffer[] | "loading" | "unavailable",
   excerpt: ConversationExcerpt | "loading" | null,
 ): { markdown: string; metadata: { label: string; text: string }[] } {
-  const parts: string[] = [`# ${session.title}`];
+  const parts: string[] = [`**${session.title}**`];
 
   if (session.approvals > 0) {
     const mine = Array.isArray(offers) ? offers.filter((offer) => offer.ref.target.agentId === session.agentId) : [];
