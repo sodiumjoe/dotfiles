@@ -211,6 +211,20 @@ describe("Agency session switcher", function()
         assert.is_truthy(item.text:find("agency-session-labels", 1, true))
     end)
 
+    it("the formatted row shows the project only when set", function()
+        local with, without = agent(1, "With", { views = { view("%1") } }), agent(2, "Without", { views = { view("%2") } })
+        with.project = "agency-session-labels"
+        local picker = open(controller({ with, without }))
+        settle(picker, 2)
+        local function rendered(id)
+            local parts = {}
+            for _, chunk in ipairs(picker.format(find(picker, id), picker)) do parts[#parts + 1] = chunk[1] end
+            return table.concat(parts)
+        end
+        assert.is_truthy(rendered(1):find("With · agency-session-labels", 1, true))
+        assert.is_nil(rendered(2):find("·", 1, true))
+    end)
+
     local function switching(row, respond, at)
         local argvs, messages = {}, {}
         local picker = open(controller({ row }), {

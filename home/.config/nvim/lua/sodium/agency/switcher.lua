@@ -117,6 +117,7 @@ local function format(entry, picker)
     local status = ({ ["needs approval"] = "DiagnosticWarn", working = "DiagnosticInfo" })[row.state]
     local chunks = { { List.column("[" .. row.label .. "]", width), dim or "Identifier" }, { "  ", dim }, { List.column(row.state, 17), dim or status },
         { "  ", dim }, { row.title, dim } }
+    if entry.project then chunks[#chunks + 1] = { " · " .. entry.project, dim or "SnacksPickerComment" } end
     if row.here then chunks[#chunks + 1] = { "  (here)", dim or "SnacksPickerComment" } end
     return chunks
 end
