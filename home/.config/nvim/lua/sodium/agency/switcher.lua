@@ -102,7 +102,7 @@ local function item(entry)
     if entry.hostname then result.preview[#result.preview + 1] = string.format("%-14s%s", "Host:", entry.hostname) end
     if entry.here then result.preview[#result.preview + 1] = string.format("%-14s%s", "Here:", "this Neovim, current tab") end
     result.row, result.view = entry, nil
-    result.text = "[" .. entry.label .. "]  " .. entry.state .. "  " .. entry.title
+    result.text = "[" .. entry.label .. "]  " .. entry.state .. "  " .. entry.title .. (result.preview[1] ~= entry.title and "  " .. result.preview[1] or "") .. (result.project and "  " .. result.project or "")
     result.group = entry.selectable and 0 or 1
     return result
 end

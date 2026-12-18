@@ -48,6 +48,7 @@ function M.row(row)
     assert(type(row) == "table" and valid_id(row.agentId) and type(row.cwd) == "string" and row.cwd:sub(1, 1) == "/")
     assert(vim.tbl_contains({ "codex-acp", "claude-agent-acp" }, row.backendId))
     assert(row.name == nil or row.name == vim.NIL or type(row.name) == "string")
+    assert(row.project == nil or row.project == vim.NIL or type(row.project) == "string")
     if present(row.live) then
         assert(type(row.live) == "table" and activities[row.live.activity])
         target({ agentId = row.agentId, handlerGeneration = row.live.handlerGeneration, providerGeneration = row.live.providerGeneration })
@@ -62,7 +63,7 @@ function M.view(row)
         launch = live and { handlerGeneration = live.handlerGeneration, providerGeneration = live.providerGeneration } or vim.NIL,
         settings = live and present(live.model) and { configValues = { model = live.model } } or {},
         title = present(row.title) and row.title or nil, lastActivityAt = present(row.lastActivityAt) and row.lastActivityAt or nil }
-    return { record = record, name = type(row.name) == "string" and row.name or nil, live = live ~= nil, display = live and { title = record.title, activity = live.activity == "working" and "working" or "idle" } or nil }
+    return { record = record, name = type(row.name) == "string" and row.name or nil, project = type(row.project) == "string" and row.project or nil, live = live ~= nil, display = live and { title = record.title, activity = live.activity == "working" and "working" or "idle" } or nil }
 end
 
 function M.excerpt(result)

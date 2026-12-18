@@ -24,6 +24,11 @@ validators["agency/name"] = function(result)
     assert(result.agent.name == nil or result.agent.name == vim.NIL or type(result.agent.name) == "string")
     return result
 end
+validators["agency/project"] = function(result)
+    assert(type(result) == "table" and result.state == "project" and type(result.agent) == "table" and Control.valid_id(result.agent.agentId))
+    assert(result.agent.project == nil or result.agent.project == vim.NIL or type(result.agent.project) == "string")
+    return result
+end
 validators["agency/remotes"] = function(result)
     assert(type(result) == "table" and type(result.hosts) == "table" and vim.islist(result.hosts))
     for _, host in ipairs(result.hosts) do

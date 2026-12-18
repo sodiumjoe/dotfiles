@@ -34,7 +34,10 @@ local function row_item(row, active)
     item.preview[#item.preview + 1] = string.format("%-14s%s", "Connection:", location)
     local details = table.concat({ backend .. (model ~= "" and "/" .. model or ""), vim.fn.fnamemodify(cwd, ":~"), status, location }, " · ")
     local short = vim.fn.strchars(item.title) > 72 and vim.fn.strcharpart(item.title, 0, 71) .. "…" or item.title
-    item.search_text, item.text = item.title .. " · " .. details, short .. " · " .. details
+    local search = { item.title }
+    if item.preview[1] ~= item.title then search[#search + 1] = item.preview[1] end
+    if item.project then search[#search + 1] = item.project end
+    item.search_text, item.text = table.concat(search, " · ") .. " · " .. details, short .. " · " .. details
     return item
 end
 
@@ -125,9 +128,11 @@ function M.open(controller)
         vim.list_extend(items, stopped)
         vim.list_extend(items, diagnostics)
         picker._agency_label_width = 7
+        picker._agency_project_width = 0
         for _, item in ipairs(items) do
             item.group = item.issue and 2 or item.stopped and 1 or 0
             picker._agency_label_width = math.max(picker._agency_label_width, vim.fn.strdisplaywidth(item.label) + 2)
+            picker._agency_project_width = math.max(picker._agency_project_width, vim.fn.strdisplaywidth(item.project or ""))
         end
         local selected = picker.list.win:valid() and picker:current()
         publication = selected and { key = selected.id or selected.text,

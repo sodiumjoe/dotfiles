@@ -201,6 +201,16 @@ describe("Agency session switcher", function()
         assert.is_truthy(table.concat(find(picker, 1).preview, "\n"):find("obs pane %3 (󰌗 :2)", 1, true))
     end)
 
+    it("the switcher preview lists the project", function()
+        local remote = agent(1, "Remote", { views = { view("%1") } })
+        remote.project = "agency-session-labels"
+        local picker = open(controller({ remote }))
+        settle(picker, 1)
+        local item = find(picker, 1)
+        assert.is_true(vim.tbl_contains(item.preview, string.format("%-14s%s", "Project:", "agency-session-labels")))
+        assert.is_truthy(item.text:find("agency-session-labels", 1, true))
+    end)
+
     local function switching(row, respond, at)
         local argvs, messages = {}, {}
         local picker = open(controller({ row }), {

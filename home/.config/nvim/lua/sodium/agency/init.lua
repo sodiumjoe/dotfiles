@@ -165,6 +165,10 @@ function M.setup(deps)
         local params = { agentId = excerpt.agentId, turns = 4, hostId = excerpt.hostId }
         ;(deps.request or require("sodium.agency.roster").request)("agency/excerpt", params, function(err, envelope) callback(err, envelope and envelope.result) end, { timeout_ms = 10000 })
     end
+    function api.set_project(agent_id, project, callback)
+        ;(deps.request or require("sodium.agency.roster").request)("agency/project", { agentId = agent_id, project = project or vim.NIL },
+            function(err, envelope) callback(err, envelope and envelope.result.agent) end, { timeout_ms = 15000 })
+    end
     function api.snapshot()
         local manager = local_manager()
         if not manager or not manager._agency_binding then return end

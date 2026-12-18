@@ -48,19 +48,20 @@ function M.item(view, fields)
     local title, metadata = require("sodium.agentic_sessions").parse_title(raw, true)
     title = vim.trim(title:gsub("%c", " "):gsub("%s+", " "))
     if title == "" then title = "New conversation" end
-    if type(view.name) == "string" then title = view.name .. ": " .. title end
+    local heading = title
+    if type(view.name) == "string" then title = view.name end
     local at = type(record.lastActivityAt) == "string" and record.lastActivityAt or nil
-    local item = { id = fields.id or record.definition.agentId, view = vim.deepcopy(view), title = title, label = fields.label or "local",
+    local item = { id = fields.id or record.definition.agentId, view = vim.deepcopy(view), title = title, project = type(view.project) == "string" and view.project or nil, label = fields.label or "local",
         model = M.model(record), age = M.age(at), epoch = M.epoch(at), status = fields.status,
         excerpt = { agentId = record.definition.agentId, key = record.definition.agentId .. "@" .. tostring(at) } }
-    local preview = { title, "" }
-    for _, field in ipairs({ { "Name:", type(view.name) == "string" and view.name or nil }, { "Directory:", record.definition.cwd }, { "Model:", item.model }, { "Status:", fields.status_detail or fields.status },
+    local preview = { heading, "" }
+    for _, field in ipairs({ { "Name:", type(view.name) == "string" and view.name or nil }, { "Project:", item.project }, { "Directory:", record.definition.cwd }, { "Model:", item.model }, { "Status:", fields.status_detail or fields.status },
         { "Last active:", item.age ~= "" and (item.age == "now" and "just now" or item.age .. " ago") or nil }, { "Session ID:", record.definition.agentId },
         { "Project root:", metadata.project_root }, { "Branch:", metadata.branch }, { "Plan:", metadata.plan } }) do
         if type(field[2]) == "string" and field[2] ~= "" then preview[#preview + 1] = string.format("%-14s%s", field[1], field[2]) end
     end
     item.preview = preview
-    item.text = table.concat({ item.label, title, item.model, record.definition.cwd, fields.status or "" }, " · ")
+    item.text = table.concat({ item.label, view.name or "", heading, item.project or "", item.model, record.definition.cwd, fields.status or "" }, " · ")
     return item
 end
 
@@ -83,8 +84,13 @@ function M.format(item, picker)
         local label_width = math.min(picker and picker._agency_label_width or 9, 32, math.floor(width / 4))
         local status_width = math.min(14, math.floor(width / 5))
         local model_width = width >= 70 and math.min(22, math.floor(width / 4)) or 0
-        local title_width = math.max(1, width - label_width - model_width - 4 - status_width - (model_width > 0 and 7 or 5))
-        local chunks = { { M.column("[" .. M.clip(item.label or "", label_width - 2) .. "]", label_width), "Identifier" }, { "  " }, { M.column(item.title or "", title_width) } }
+        local base_title = width - label_width - model_width - 4 - status_width - (model_width > 0 and 7 or 5)
+        local project_width = width >= 60 and math.min(18, picker and picker._agency_project_width or vim.fn.strdisplaywidth(item.project or "")) or 0
+        if project_width > 0 and base_title - project_width - 2 < 10 then project_width = 0 end
+        local title_width = math.max(1, base_title - (project_width > 0 and project_width + 2 or 0))
+        local chunks = { { M.column("[" .. M.clip(item.label or "", label_width - 2) .. "]", label_width), "Identifier" }, { "  " } }
+        if project_width > 0 then vim.list_extend(chunks, { { M.column(item.project or "", project_width), "SnacksPickerComment" }, { "  " } }) end
+        chunks[#chunks + 1] = { M.column(item.title or "", title_width) }
         if model_width > 0 then vim.list_extend(chunks, { { "  " }, { M.column(item.model or "", model_width), "SnacksPickerComment" } }) end
         local status_hl = item.issue and "DiagnosticWarn" or item.status == "Working" and "DiagnosticInfo" or "Comment"
         local status = M.clip(item.status or "", status_width)

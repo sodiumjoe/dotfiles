@@ -94,6 +94,57 @@ describe("Agency session list presentation", function()
         end))
     end)
 
+    local function rendered(item, width, picker)
+        local text = ""
+        for _, chunk in ipairs(List.format(item, picker or { _agency_label_width = 9 })[1].resolve(width)) do text = text .. chunk[1] end
+        return text
+    end
+
+    it("item shows the name alone as the title and the original title in the preview", function()
+        local item = List.item(view("n", nil, { name = "hubble" }), { status = "Idle" })
+        assert.are.equal("hubble", item.title)
+        assert.are.equal("title n", item.preview[1])
+        assert.is_true(vim.tbl_contains(item.preview, string.format("%-14s%s", "Name:", "hubble")))
+    end)
+
+    it("item adds project to the preview and search text", function()
+        local item = List.item(view("p", nil, { project = "agency-session-labels" }), { status = "Idle" })
+        assert.are.equal("agency-session-labels", item.project)
+        assert.is_true(vim.tbl_contains(item.preview, string.format("%-14s%s", "Project:", "agency-session-labels")))
+        assert.is_truthy(item.text:find("agency-session-labels", 1, true))
+    end)
+
+    it("a named row is still found by its original title", function()
+        local item = List.item(view("n", nil, { name = "hubble" }), { status = "Idle" })
+        assert.is_truthy(item.text:find("title n", 1, true))
+        assert.is_truthy(item.text:find("hubble", 1, true))
+    end)
+
+    it("a row without project still validates and shows no project", function()
+        local row = { agentId = string.rep("1", 8) .. "-1111-4111-8111-" .. string.rep("1", 12), cwd = "/tmp/x", backendId = "codex-acp" }
+        assert.is_true(pcall(require("sodium.agency.control").row, row))
+        row.project = vim.NIL
+        assert.is_true(pcall(require("sodium.agency.control").row, row))
+        local item = List.item(view("q"), { status = "Idle" })
+        assert.is_nil(item.project)
+        for _, line in ipairs(item.preview) do assert.is_nil(line:find("Project:", 1, true)) end
+    end)
+
+    it("format shows a project column when wide enough and drops it under 60", function()
+        local item = List.item(view("p", nil, { project = "agency-session-labels" }), { status = "Idle" })
+        assert.is_truthy(rendered(item, 100):find("agency-session-la…", 1, true))
+        assert.is_nil(rendered(item, 59):find("agency", 1, true))
+    end)
+
+    it("format keeps the text within width - 1 with the project column", function()
+        local item = List.item(view("p", nil, { project = "agency-session-labels", name = "界面" }), { status = "Needs recovery" })
+        item.label = "stripelet-loading"
+        for width = 12, 120 do
+            local text = rendered(item, width, { _agency_label_width = 19, _agency_project_width = 21 })
+            assert.is_true(vim.fn.strdisplaywidth(text) <= width - 1, width .. ": " .. text)
+        end
+    end)
+
     it("never renders a row wider than a narrow list", function()
         local item = List.item(view("n", "2026-11-13T00:00:00Z", { display = { title = string.rep("界面 long title ", 4) } }), { status = "Needs recovery" })
         item.label = "stripelet-loading"
