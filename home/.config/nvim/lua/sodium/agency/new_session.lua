@@ -106,7 +106,7 @@ local function valid_name(name)
     return #name <= 32 and name:match("^[a-z][a-z0-9_-]*$") ~= nil
 end
 
-local function create(deps, done)
+local function create(deps, done, cancelled)
     deps.create_project(function(slug, _, file)
         deps.open(file)
         if valid_slug(slug) then
@@ -115,7 +115,7 @@ local function create(deps, done)
         end
         notify("Project slug " .. tostring(slug) .. " can't be used as a session label")
         done(nil, false)
-    end, function()
+    end, cancelled or function()
         done(nil, false)
     end)
 end
@@ -215,7 +215,7 @@ function M.start(deps, opts)
         proceed()
     end
     if opts and opts.new_project then
-        create(deps, chosen)
+        create(deps, chosen, function() end)
     else
         M.pick_project(chosen, deps)
     end

@@ -169,6 +169,15 @@ describe("Agency new session", function()
         assert.are.same({ project = "fresh-work" }, seen.news[1].opts)
     end)
 
+    it("starting from New project… stops when creation is cancelled", function()
+        local d, seen = deps({ answers = { "hubble" } })
+        NewSession.start(d, { new_project = true })
+        vim.wait(100)
+        assert.is_true(seen.created)
+        assert.are.equal(0, #seen.inputs)
+        assert.are.equal(0, #seen.news)
+    end)
+
     it("a failing list_projects still offers No project and New project…", function()
         local d, seen = deps({ deps = {
             list_projects = function()
