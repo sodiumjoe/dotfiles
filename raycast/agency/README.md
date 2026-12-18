@@ -13,9 +13,10 @@ Each row shows:
 - A state icon: an orange exclamation mark for needs approval, a blue hourglass for working (including starting and stopping), a green check for waiting for input, and a grey circle for ended.
 - A grey "not open" mark when the session can't be switched to, because no Neovim pane has it open. Its tooltip says whether it is open in a Neovim that can't be reached, such as one outside tmux, or in no editor at all.
 - The time since the session was last focused, or since it started if it has never been focused.
+- The session's project, when it has one, as a tag before the host tag. It is searchable.
 - The host as a tag in the right-hand column. `laptop` is uncoloured, and each devbox gets its own stable colour, so hosts can be told apart at a glance.
 
-The detail pane is hidden by default, so titles get the full width. Cmd+D shows or hides it, and Raycast remembers the choice. It shows the pending approval requests, the last two turns of the conversation, and the state, host, pane, model, mode, directory and times. Devboxes that can't be reached are listed after the sessions, with the reason in their detail pane.
+The detail pane is hidden by default, so titles get the full width. Cmd+D shows or hides it, and Raycast remembers the choice. It shows the pending approval requests, the last two turns of the conversation, and the state, host, project ("None" when unset), pane, model, mode, directory and times. Devboxes that can't be reached are listed after the sessions, with the reason in their detail pane.
 
 ## Switching
 
