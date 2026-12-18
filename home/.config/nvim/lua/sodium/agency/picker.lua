@@ -175,6 +175,50 @@ function M.open(controller)
                 function() controller.attach(id, nil, selected) end, controller.notify)
         else inspect(item) end
     end
+    local function edit(p, item)
+        if not actionable(item) then return end
+        local row = item.view
+        local id, name, stopped = row.record.definition.agentId, type(row.name) == "string" and row.name or nil, item.stopped
+        local NewSession = require("sodium.agency.new_session")
+        local deps = vim.tbl_extend("force", NewSession.defaults, controller.edit_deps or {})
+        local valid = controller.selection_guard and controller.selection_guard() or function() return true end
+        local function finished(err)
+            if err then
+                controller.notify(err.message or err.code or tostring(err))
+                return
+            end
+            if not valid() then return end
+            controller.roster()
+        end
+        local function rename()
+            deps.names(function(taken)
+                for index, taken_name in ipairs(taken) do
+                    if taken_name == name then table.remove(taken, index); break end
+                end
+                NewSession.ask_name(taken, name, function(value, cancelled)
+                    if cancelled then return end
+                    deps.name(id, value or vim.NIL, finished)
+                end, deps)
+            end)
+        end
+        local function set_project()
+            NewSession.pick_project(function(slug, cleared)
+                if not slug and not cleared then return end
+                controller.set_project(id, slug, function(err)
+                    if not err and not stopped then
+                        controller.notify("Project set; the agent sees it after its next restore")
+                    end
+                    finished(err)
+                end)
+            end, deps)
+        end
+        after_close(p, valid, function()
+            vim.ui.select({ "Rename", "Set project" }, { prompt = "Change session" }, vim.schedule_wrap(function(choice)
+                if not valid() then return end
+                if choice == "Rename" then rename() elseif choice == "Set project" then set_project() end
+            end))
+        end, controller.notify)
+    end
     picker = Snacks.picker({
         title = base, items = {}, show_empty = true, format = List.format, preview = List.preview(controller.excerpt), confirm = attach,
         sort = { fields = { "group", "score:desc", "epoch:desc", "idx" } },
@@ -207,10 +251,11 @@ function M.open(controller)
                         function() controller.stop(selected) end, controller.notify)
                 else inspect(item) end
             end,
-            help = function() controller.notify("Enter/C-a attach ready or restore stopped; C-s stop local selected; ? help. Reopen <leader>af for a fresh snapshot. Disconnected, transitional and stopped-row stop requests only inspect. New session: <leader>an.") end,
+            edit = function(p) edit(p, p:current()) end,
+            help = function() controller.notify("Enter/C-a attach ready or restore stopped; C-s stop local selected; Tab rename or set project; ? help. Reopen <leader>af for a fresh snapshot. Disconnected, transitional and stopped-row stop requests only inspect. New session: <leader>an.") end,
         },
         win = { input = { keys = { ["<C-a>"] = { "attach", mode = { "n", "i" } }, ["<C-s>"] = { "stop", mode = { "n", "i" } },
-            ["?"] = { "help", mode = "n" } } }, list = { keys = { ["<C-s>"] = "stop" } } },
+            ["<Tab>"] = { "edit", mode = { "n", "i" } }, ["?"] = { "help", mode = "n" } } }, list = { keys = { ["<C-s>"] = "stop", ["<Tab>"] = "edit" } } },
         on_close = function()
             closed = true
         end,

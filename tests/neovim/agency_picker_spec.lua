@@ -443,4 +443,149 @@ describe("Agency active-agent snapshot", function()
         assert.are.equal(title, late.title)
         assert.are.equal(0, late.list:count())
     end)
+
+    local function tab_mapping(picker, window, mode)
+        for _, mapping in ipairs(vim.api.nvim_buf_get_keymap(picker[window].win.buf, mode)) do
+            if mapping.lhs:lower() == "<tab>" then return mapping.callback end
+        end
+        error("missing Tab mapping")
+    end
+
+    local function tab_case(choice, extra, name)
+        local edits = { names = {}, renamed = {}, projects = {}, notes = {}, roster = 0, prompts = {} }
+        local rows = { row("live"), stopped_row("closed", "2026-11-13T00:00:00Z") }
+        rows[1].name = name
+        local controller = local_controller(vim.tbl_extend("force", {
+            page = function(_, callback) callback(nil, { handlerGeneration = "handler", agents = rows }) end,
+            notify = function(message) edits.notes[#edits.notes + 1] = message end,
+            roster = function() edits.roster = edits.roster + 1 end,
+            set_project = function(id, slug, callback)
+                edits.projects[#edits.projects + 1] = { id, slug }
+                callback(nil)
+            end,
+            edit_deps = {
+                names = function(callback) callback({ "taken", name or "own" }) end,
+                name = function(id, value, callback)
+                    edits.renamed[#edits.renamed + 1] = { id, value }
+                    callback(nil)
+                end,
+                input = function(opts, callback)
+                    edits.prompt = opts
+                    callback(edits.answer)
+                end,
+                list_projects = function(callback) callback({}) end,
+                pick = function(_, done) done(edits.picked) end,
+            },
+        }, extra or {}))
+        local original = vim.ui.select
+        vim.ui.select = function(choices, options, callback)
+            edits.prompts[#edits.prompts + 1] = { choices = choices, prompt = options.prompt }
+            callback(choice)
+        end
+        local picker = open(controller)
+        settle(picker, 2)
+        return picker, edits, function() vim.ui.select = original end
+    end
+
+    local function press_tab(picker, edits)
+        tab_mapping(picker, "input", "n")()
+        assert.is_true(vim.wait(1000, function() return edits.roster > 0 or #edits.notes > 0 or #edits.renamed > 0 end, 5))
+    end
+
+    it("Tab Rename sends agency/name with the new name", function()
+        local picker, edits, restore = tab_case("Rename", nil, "old")
+        edits.answer = "fresh"
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ { choices = { "Rename", "Set project" }, prompt = "Change session" } }, edits.prompts)
+        assert.are.equal("old", edits.prompt.default)
+        assert.are.same({ { "live", "fresh" } }, edits.renamed)
+        assert.are.equal(1, edits.roster)
+    end)
+
+    it("Tab Rename with an empty line clears the name", function()
+        local picker, edits, restore = tab_case("Rename", nil, "old")
+        edits.answer = ""
+        press_tab(picker, edits)
+        restore()
+        assert.are.equal(1, #edits.renamed)
+        assert.are.equal("live", edits.renamed[1][1])
+        assert.are.equal(vim.NIL, edits.renamed[1][2])
+    end)
+
+    it("Tab Rename lets the session keep its own name", function()
+        local picker, edits, restore = tab_case("Rename", nil, "old")
+        edits.answer = "old"
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ { "live", "old" } }, edits.renamed)
+    end)
+
+    it("Tab Rename with Esc changes nothing", function()
+        local picker, edits, restore = tab_case("Rename", nil, "old")
+        tab_mapping(picker, "input", "n")()
+        vim.wait(200, function() return edits.prompt ~= nil end, 5)
+        restore()
+        assert.are.equal(0, #edits.renamed)
+        assert.are.equal(0, edits.roster)
+    end)
+
+    it("Tab Set project sends agency/project and notifies for an open session", function()
+        local picker, edits, restore = tab_case("Set project")
+        edits.picked = { text = "alpha", slug = "alpha" }
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ { "live", "alpha" } }, edits.projects)
+        assert.are.same({ "Project set; the agent sees it after its next restore" }, edits.notes)
+        assert.are.equal(1, edits.roster)
+    end)
+
+    it("Tab Set project with No project clears it", function()
+        local picker, edits, restore = tab_case("Set project")
+        edits.picked = { text = "No project", choice = "none" }
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ { "live", nil } }, edits.projects)
+    end)
+
+    it("Tab on a stopped session works without the notification", function()
+        local picker, edits, restore = tab_case("Set project")
+        picker.list:view(2)
+        assert.are.equal("closed", picker:current().id)
+        edits.picked = { text = "alpha", slug = "alpha" }
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ { "closed", "alpha" } }, edits.projects)
+        assert.are.equal(0, #edits.notes)
+        assert.are.equal(1, edits.roster)
+    end)
+
+    it("Tab reports a failure and does not reopen", function()
+        local picker, edits, restore = tab_case("Set project", {
+            set_project = function(_, _, callback) callback({ message = "boom" }) end,
+        })
+        edits.picked = { text = "alpha", slug = "alpha" }
+        press_tab(picker, edits)
+        restore()
+        assert.are.same({ "boom" }, edits.notes)
+        assert.are.equal(0, edits.roster)
+    end)
+
+    it("Tab on a diagnostic row does nothing", function()
+        local edits = { prompts = 0 }
+        local original = vim.ui.select
+        vim.ui.select = function() edits.prompts = edits.prompts + 1 end
+        local picker = open(local_controller({
+            page = function(_, callback) callback({ code = "down", message = "down" }) end,
+        }))
+        settle(picker, 1)
+        assert.is_truthy(picker:current().issue)
+        tab_mapping(picker, "input", "n")()
+        local done = false
+        vim.schedule(function() done = true end)
+        assert.is_true(vim.wait(1000, function() return done end, 5))
+        vim.ui.select = original
+        assert.are.equal(0, edits.prompts)
+        assert.is_false(picker.closed == true)
+    end)
 end)
