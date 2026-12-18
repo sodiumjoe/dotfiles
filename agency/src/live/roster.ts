@@ -3,10 +3,11 @@ import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
 import { codexSessionFiles, liveExcerpt, sessionExcerpt, sessionFile, sessionFirstPrompt, sessionSettings, sessionSummary, sessionTranscript, type ConversationExcerpt, type RecordedSettings, type ExcerptTurn, type SessionHomes, type SessionRef } from "../agent/excerpt.js"
 import { absolutePath, id, object, providerId, type ProviderId } from "../config/validate.js"
 import { isJumpable, parseEditorLocation, type AgentView } from "../acp/permissions.js"
+import { isProject, type SessionProjects } from "./session-projects.js"
 import type { Activity, LiveAgent, LiveTable } from "./state.js"
 
 export type LiveRow = { activity: Activity; handlerGeneration: string; providerGeneration: string; model: string | null; mode: string | null; pendingApprovals: number; editors: number; promptEditors: number; focusedEditors: number; views: AgentView[]; lastFocusedAt: string | null }
-export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null; name?: string | null }
+export type RosterRow = { agentId: string; backendId: ProviderId; cwd: string; createdAt: string; title: string | null; lastActivityAt: string | null; live: LiveRow | null; name?: string | null; project?: string | null }
 export type History = { title: string | null; lastActivityAt: string | null }
 export type Transcript = { state: "transcript"; agentId: string; turns: ExcerptTurn[]; truncated: boolean; reason: string | null }
 export type FirstPrompt = { state: "first-prompt"; agentId: string; text: string | null }
@@ -44,7 +45,7 @@ function parseTime(raw: unknown): string | null {
 export function parseRosterRow(raw: unknown): RosterRow {
   const value = object(raw), text = (field: unknown): string | null => { if (field === null) return null; if (typeof field !== "string") throw new Error("INVALID_HOST_REPLY"); return field }
   if (typeof value.createdAt !== "string") throw new Error("INVALID_HOST_REPLY")
-  const row = { agentId: id(value.agentId), backendId: providerId(value.backendId), cwd: absolutePath(value.cwd), createdAt: value.createdAt, title: text(value.title), lastActivityAt: text(value.lastActivityAt) }
+  const row = { agentId: id(value.agentId), backendId: providerId(value.backendId), cwd: absolutePath(value.cwd), createdAt: value.createdAt, title: text(value.title), lastActivityAt: text(value.lastActivityAt), project: isProject(value.project) ? value.project : null }
   if (value.live === null) return { ...row, live: null }
   const live = object(value.live)
   if (!["starting", "idle", "working", "stopping"].includes(String(live.activity))) throw new Error("INVALID_HOST_REPLY")
@@ -54,6 +55,10 @@ export function parseRosterRow(raw: unknown): RosterRow {
 
 export function withNames(rows: RosterRow[], names: ReadonlyMap<string, string>): RosterRow[] {
   return rows.map(row => ({ ...row, name: names.get(row.agentId) ?? null }))
+}
+
+export function withProjects(rows: RosterRow[], projects: Pick<SessionProjects, "get">): RosterRow[] {
+  return rows.map(row => ({ ...row, project: projects.get(row.agentId) }))
 }
 
 export function liveRows(table: LiveTable): RosterRow[] { return table.all().map(agent => liveRow(table, agent)).sort(order) }

@@ -4,6 +4,7 @@ import { withNativeSession, withoutAgencyMetadata, type ProviderSession } from "
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
 import type { NameStore } from "../names/store.js"
 import type { FocusTimes } from "./focus-times.js"
+import type { SessionProjects } from "./session-projects.js"
 import { readBackendConfig } from "../agent/backend-config.js"
 import { backendChoice } from "../agent/backend-selection.js"
 import type { LaunchContract } from "../agent/contracts.js"
@@ -28,14 +29,14 @@ import { RequestError, requestFailure, type RequestFailure } from "./errors.js"
 import { parseHandoffAgent, readHandoff, removeHandoff, staleness, writeHandoff, type HandoffAgent } from "./handoff.js"
 import { launchAgent, type LaunchHooks, type LaunchRequest } from "./launch.js"
 import { createModelCache, type ModelListing, type ModelSource } from "./models.js"
-import { createRoster, currentSettings, liveRow, liveRows, withNames, type RosterRow, type FirstPrompt, type Transcript } from "./roster.js"
+import { createRoster, currentSettings, liveRow, liveRows, withNames, withProjects, type RosterRow, type FirstPrompt, type Transcript } from "./roster.js"
 import { createLiveTable, type LiveAgent } from "./state.js"
 import { stopAgent } from "./stop.js"
 
 export type StartRequest = { agentId: string; backendId?: ProviderId; cwd: string; settings?: RequestedSettings; model?: string; mode?: string; environment: LaunchEnvironment; nativeParams?: JsonObject }
 export type PromptResult = { state: "prompt"; agentId: string; submissionId: string; stopReason: StopReason; text: string }
 export type LiveObservation = ConversationObservation & { native: ProviderSession; backendId: ProviderId }
-export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; focusTimes: FocusTimes; homes: SessionHomes; events?: EventLog; released?(agentId: string): Promise<void>; onForget?(agentId: string): Promise<void> }
+export type LiveCoreInput = { context: LiveContext; contracts: readonly LaunchContract[]; index: AgentIndex; names: NameStore; focusTimes: FocusTimes; projects: SessionProjects; homes: SessionHomes; events?: EventLog; released?(agentId: string): Promise<void>; onForget?(agentId: string): Promise<void> }
 export type HandoffStatus = { fromGeneration: string; agents: string[]; pending: string[]; failed: Array<{ agentId: string } & RequestFailure> }
 export type LiveCoreDependencies = { processFactory?: typeof createAgentProcess; modelSource?: ModelSource; warmModels?: boolean }
 export type LiveCore = {
@@ -51,6 +52,7 @@ export type LiveCore = {
   cancel(agentId: string): Promise<RosterRow>
   set(agentId: string, setting: string, value: string | boolean): Promise<RosterRow>
   forget(agentId: string): Promise<{ state: "forgotten"; agentId: string }>
+  setProject(agentId: string, project: string | null): Promise<RosterRow>
   agents(): Promise<RosterRow[]>
   liveRows(): RosterRow[]
   indexed(agentId: string): Promise<boolean>
@@ -286,7 +288,8 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
     })
     return agent.ready
   }
-  const row = async (agent: LiveAgent): Promise<RosterRow> => await roster.row(table, agent.agentId) ?? liveRow(table, agent)
+  const projected = (value: RosterRow): RosterRow => withProjects([value], input.projects)[0]!
+  const row = async (agent: LiveAgent): Promise<RosterRow> => projected(await roster.row(table, agent.agentId) ?? liveRow(table, agent))
   function launch(request: StartRequest): Promise<LiveAgent> {
     return exclusive(id(request.agentId), async () => {
       available()
@@ -328,8 +331,8 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
       const agent = table.get(id(agentId))
       if (agent) await stopping(agent, "request")
       const stopped = await roster.row(table, agentId)
-      if (stopped) return stopped
-      if (agent) return { ...liveRow(table, agent), live: null }
+      if (stopped) return projected(stopped)
+      if (agent) return projected({ ...liveRow(table, agent), live: null })
       throw missing(agentId)
     },
     async prompt(agentId, text, environment, submissionId = randomUUID()) {
@@ -361,6 +364,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
         if (!await roster.entry(agentId) && !named) throw missing(agentId)
         await input.index.remove(agentId)
         input.focusTimes.forget(agentId)
+        input.projects.forget(agentId)
         if (named) {
           await input.names.set(agentId, null)
           await input.released?.(agentId).catch(error => events?.append({ type: "name_release_failed", agentId, message: (error instanceof Error ? error.message : String(error)).slice(0, 512) }))
@@ -370,8 +374,18 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
         return { state: "forgotten" as const, agentId }
       })
     },
-    async agents() { return withNames(await roster.rows(table), await input.names.list()) },
-    liveRows: () => liveRows(table),
+    setProject(agentId, project) {
+      return exclusive(id(agentId), async () => {
+        if (!table.get(agentId) && !await input.index.has(agentId)) throw new RequestError("NOT_FOUND", "Session not found")
+        await input.projects.set(agentId, project)
+        table.touch()
+        const found = await roster.row(table, agentId)
+        if (!found) throw new RequestError("NOT_FOUND", "Session not found")
+        return projected(found)
+      })
+    },
+    async agents() { return withNames(withProjects(await roster.rows(table), input.projects), await input.names.list()) },
+    liveRows: () => withProjects(liveRows(table), input.projects),
     indexed: agentId => input.index.has(agentId),
     async known(agentId) { return table.get(agentId) !== undefined || await input.index.has(agentId) || (await input.names.list()).has(agentId) },
     async changed(after, waitMs) {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
@@ -159,5 +159,21 @@ test("a focus time that cannot be written is logged and does not fail the shutdo
   assert.deepEqual((await f.settledHandoff()).failed, [])
   assert.equal((await live(f)).get(agentId)?.live?.lastFocusedAt, null)
   assert.ok((await f.events()).some(event => event.type === "focus_times_write_failed"))
+  await f.verifyZeroSurvivors()
+})
+
+test("a session's project survives the hand-over", async t => {
+  const f = await liveHandlerFixture(t), { agentId } = await f.start()
+  await f.prompt(agentId, "hello")
+  await f.stopHandler()
+  await mkdir(join(f.paths.persistentRoot, "projects"), { recursive: true, mode: 0o700 })
+  await writeFile(join(f.paths.persistentRoot, "projects", "session-projects.json"), JSON.stringify({ version: 1, agents: { [agentId]: "dotfiles" } }), { mode: 0o600 })
+  await f.restart()
+  await f.restore(agentId)
+  assert.equal((await f.handoff()).ok, true)
+  await f.restart()
+  assert.deepEqual((await f.settledHandoff()).failed, [])
+  const row = (await live(f)).get(agentId)
+  assert.deepEqual([row?.live?.activity, row?.project], ["idle", "dotfiles"])
   await f.verifyZeroSurvivors()
 })

@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import test from "node:test"
 import { fileURLToPath } from "node:url"
 import { randomUUID } from "node:crypto"
-import { chmod, stat } from "node:fs/promises"
+import { chmod, mkdir, readFile, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { liveHandlerFixture } from "./live-support.js"
 import { until } from "./control-support.js"
@@ -18,11 +18,15 @@ import { CHILDREN_REFUSED } from "../src/messaging/model.js"
 import { createRecords } from "../src/messaging/records.js"
 import { beta, gamma, receivedRecord, requestItem } from "./messaging-support.js"
 
-async function remote(t: import("node:test").TestContext) {
-  const f = await liveHandlerFixture(t), record = await f.handler(), hostId = f.paths.hostKey, spawnBridge = await fixtureBridgeSpawner()
+async function bridgeTo(t: import("node:test").TestContext, f: Awaited<ReturnType<typeof liveHandlerFixture>>) {
+  const record = await f.handler(), hostId = f.paths.hostKey, spawnBridge = await fixtureBridgeSpawner()
   const transport = await connectBridge({ hostId, hostname: "fixture" }, { action: "internal-runtime-bridge", requiredCapabilities: ["live-read", "live-wait"], processFactory: () => spawnBridge(process.execPath, [fileURLToPath(new URL("./fixtures/runtime-remote.js", import.meta.url)), JSON.stringify({ root: f.paths.runtimeRoot, hostId, handlerGeneration: record.generation })], { stdio: ["pipe", "pipe", "pipe"] }) })
   t.after(() => transport.close())
-  return { f, record, transport }
+  return { record, transport }
+}
+async function remote(t: import("node:test").TestContext) {
+  const f = await liveHandlerFixture(t)
+  return { f, ...await bridgeTo(t, f) }
 }
 
 test("a remote serves its live agents and a change doorbell", { timeout: 60000 }, async t => {
@@ -295,5 +299,26 @@ test("a laptop hello identifies the relay owner even when applying its removals 
   assert.ok((await hello()).ok)
   assert.deepEqual(Object.keys((await records.host()).removed), [gamma])
   assert.equal((await records.received.get(received.messageId))?.closedReason, "removed")
+  transport.close(); await transport.closed; await f.verifyZeroSurvivors()
+})
+
+test("a stored project is on live and stopped rows, liveRows included, and forget removes it", { timeout: 60000 }, async t => {
+  const f = await liveHandlerFixture(t), { agentId } = await f.start(), file = join(f.paths.persistentRoot, "projects", "session-projects.json")
+  await f.prompt(agentId, "hello")
+  await f.stopHandler()
+  await mkdir(join(f.paths.persistentRoot, "projects"), { recursive: true, mode: 0o700 })
+  await writeFile(file, JSON.stringify({ version: 1, agents: { [agentId]: "agency-session-labels" } }), { mode: 0o600 })
+  await f.restart()
+  const listed = async () => (await f.agents()).find(row => row.agentId === agentId)
+  assert.deepEqual([(await listed())?.live, (await listed())?.project], [null, "agency-session-labels"])
+  assert.equal((await f.restore(agentId)).project, "agency-session-labels")
+  assert.equal((await listed())?.project, "agency-session-labels")
+  const { transport } = await bridgeTo(t, f)
+  const served = await transport.request("live-read", { op: "agents" }) as { agents: Array<{ agentId: string; project: string | null }> }
+  assert.equal(served.agents.find(row => row.agentId === agentId)?.project, "agency-session-labels")
+  const stopped = await f.stop(agentId)
+  assert.deepEqual([stopped.live, stopped.project], [null, "agency-session-labels"])
+  await f.forget(agentId)
+  assert.deepEqual(JSON.parse(await readFile(file, "utf8")).agents, {})
   transport.close(); await transport.closed; await f.verifyZeroSurvivors()
 })

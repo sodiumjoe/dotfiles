@@ -77,6 +77,15 @@ test("a devbox row without lastFocusedAt parses as null", () => {
 test("a malformed lastFocusedAt parses as null", () => {
   for (const bad of [null, 5, "", "not a time", "Tue Dec 16 2026 10:00:00 GMT+0000 (Coordinated Universal Time)"]) assert.equal(parseRosterRow({ ...rowBase, live: { ...liveBase, lastFocusedAt: bad } }).live!.lastFocusedAt, null, String(bad))
 })
+test("a devbox row without project parses as null", () => {
+  assert.equal(parseRosterRow({ ...rowBase, live: null }).project, null)
+  assert.equal(parseRosterRow({ ...rowBase, live: liveBase }).project, null)
+  assert.equal(parseRosterRow({ ...rowBase, project: "dotfiles", live: null }).project, "dotfiles")
+  assert.equal(parseRosterRow({ ...rowBase, project: "dotfiles", live: liveBase }).project, "dotfiles")
+})
+test("a devbox row with an invalid project parses as null", () => {
+  for (const bad of [null, 5, "", "Bad", "-x", "a".repeat(65)]) assert.equal(parseRosterRow({ ...rowBase, project: bad, live: liveBase }).project, null, String(bad))
+})
 test("parseViews derives jumpable from the location and ignores a sent value", () => {
   const tmux = { socket: "/private/tmp/tmux-501/default", pane: "%3", session: "main", window: 0 }
   const views = [{ nvim: "/a", tmux, focused: true, jumpable: false }, { nvim: "/b", tmux: null, focused: false, jumpable: true }, { nvim: "/c", tmux: { ...tmux, socket: "/tmp/agency/entry-tmux.sock" }, focused: false }]
