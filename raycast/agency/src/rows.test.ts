@@ -40,6 +40,7 @@ function session(agentId: string, extra: Partial<Session> = {}): Session {
     model: null,
     mode: null,
     cwd: "/",
+    project: null,
     ...extra,
   };
 }
@@ -152,6 +153,15 @@ test("an older devbox row without lastFocusedAt or jumpable still builds", () =>
   const built = sessions([], [host({ agents: [old] })]).sessions;
   expect(built[0]).toMatchObject({ lastFocusedAt: null, mark: "open", where: null });
   expect(order([built[0], session("focused", { lastFocusedAt: "2026-12-01T00:00:00Z" })], NOW)).toEqual(["focused", "old"]);
+});
+
+test("sessions carry project, null when the row has none", () => {
+  const withProject = row("a", {}, { project: "alpha" });
+  const without = row("b");
+  const old = row("c");
+  delete (old as Partial<RosterRow>).project;
+  const built = sessions([withProject, without], [host({ agents: [row("d", {}, { project: "beta" }), old] })]).sessions;
+  expect(built.map((s) => s.project)).toEqual(["alpha", null, "beta", null]);
 });
 
 test("hostColor is stable per devbox and leaves laptop uncoloured", () => {

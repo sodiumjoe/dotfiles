@@ -18,9 +18,16 @@ const session: Session = {
   model: "opus",
   mode: "default",
   cwd: "/work/repo",
+  project: null,
 };
 
 const offer: PermissionOffer = { ref: { target: { agentId: "a1" } }, title: "Run command", subject: { command: "rm -rf build" } };
+
+test("detail lists Project after Host, None without one", () => {
+  const labels = (s: Session) => detail(s, [], null).metadata;
+  expect(labels(session)[2]).toEqual({ label: "Project", text: "None" });
+  expect(labels({ ...session, project: "alpha" })[2]).toEqual({ label: "Project", text: "alpha" });
+});
 
 test("a pending offer is shown", () => {
   const other: PermissionOffer = { ref: { target: { agentId: "zz" } }, title: "Other", subject: {} };
@@ -57,9 +64,9 @@ test("the excerpt is quoted", () => {
 
 test("metadata lists the labels in order", () => {
   const { metadata } = detail(session, [], null);
-  expect(metadata.map((m) => m.label)).toEqual(["State", "Host", "Open in", "Model", "Mode", "Directory", "Last focused", "Last active", "Started"]);
+  expect(metadata.map((m) => m.label)).toEqual(["State", "Host", "Project", "Open in", "Model", "Mode", "Directory", "Last focused", "Last active", "Started"]);
   expect(metadata[0].text).toBe("Needs approval (1)");
   expect(detail({ ...session, approvals: 0, state: "working" }, [], null).metadata[0].text).toBe("Working");
-  expect(metadata[2].text).toBe("laptop window 3");
-  expect(metadata[8].text).toBe("2026-12-15 09:30 UTC");
+  expect(metadata[3].text).toBe("laptop window 3");
+  expect(metadata[9].text).toBe("2026-12-15 09:30 UTC");
 });

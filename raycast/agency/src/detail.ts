@@ -76,6 +76,7 @@ export function detail(
     metadata: [
       { label: "State", text: session.approvals > 0 ? `${STATE_TEXT[session.state]} (${session.approvals})` : STATE_TEXT[session.state] },
       { label: "Host", text: session.host },
+      { label: "Project", text: session.project ?? "None" },
       { label: "Open in", text: session.where ?? "Not open in a pane" },
       { label: "Model", text: session.model ?? "Unknown" },
       { label: "Mode", text: session.mode ?? "Unknown" },

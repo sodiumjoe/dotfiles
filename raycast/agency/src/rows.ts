@@ -23,6 +23,7 @@ export type RosterRow = {
   lastActivityAt: string | null;
   live: LiveRow | null;
   name?: string | null;
+  project?: string | null;
 };
 
 export type RemoteHost = {
@@ -50,6 +51,7 @@ export type Session = {
   model: string | null;
   mode: string | null;
   cwd: string;
+  project: string | null;
 };
 
 const PRESELECT_WINDOW_MS = 5000;
@@ -82,6 +84,7 @@ function build(row: RosterRow, host: string, hostId: string | null): Session | n
     model: live.model ?? null,
     mode: live.mode ?? null,
     cwd: row.cwd,
+    project: row.project ?? null,
   };
 }
 

@@ -66,6 +66,8 @@ function accessories(session: Session): List.Item.Accessory[] {
           ? "Open in a Neovim it can't switch to"
           : "Not open in any editor",
     });
+  if (session.project)
+    result.push({ tag: { value: session.project }, tooltip: "Project" });
   result.push({
     tag: { value: session.host, color: hostColor(session.host) ?? Color.PrimaryText },
     tooltip: session.hostId === null ? "This laptop" : "Devbox",
@@ -333,7 +335,7 @@ export default function Command() {
             key={session.agentId}
             id={session.agentId}
             title={session.title}
-            keywords={[session.host]}
+            keywords={session.project ? [session.host, session.project] : [session.host]}
             icon={STATE_ICON[session.state]}
             accessories={accessories(session)}
             detail={
