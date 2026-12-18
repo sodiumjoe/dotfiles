@@ -429,9 +429,19 @@ describe("Agency screen", function()
     local function new_session()
         local previous = f.manager
         vim.ui.select = function(items, _, callback) callback(items[1]) end
-        for _, mapping in ipairs(require("sodium.plugins.agentic").keys) do
-            if mapping[1] == "<leader>an" then mapping[2]() end
-        end
+        local defaults = require("sodium.agency.new_session").defaults
+        local saved = vim.deepcopy(defaults)
+        defaults.list_projects = function(callback) callback({}) end
+        defaults.names = function(callback) callback({}) end
+        defaults.pick = function(_, done) done(nil) end
+        defaults.input = function(_, callback) callback(nil) end
+        local ok, err = pcall(function()
+            for _, mapping in ipairs(require("sodium.plugins.agentic").keys) do
+                if mapping[1] == "<leader>an" then mapping[2]() end
+            end
+        end)
+        for key, value in pairs(saved) do defaults[key] = value end
+        assert.is_true(ok, err)
         f.flush()
         f.client:_handle_message({ id = f.request("agency/backends").id, result = { defaultBackendId = "codex-acp", backends = { { id = "codex-acp",
             discovery = "fresh", defaults = {}, models = { { id = "model-c", name = "C", selection = { configValues = { model = "model-c" } } } } } } } })

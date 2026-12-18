@@ -120,10 +120,6 @@ local function open_file_under_cursor()
     vim.cmd("edit " .. vim.fn.fnameescape(path))
 end
 
-local function start_project_session(proj)
-    require("sodium.agency").new(nil, { environment = { CLAUDE_PROJECT = proj or "" } })
-end
-
 local function pick_project()
     agentic_utils.list_projects(function(items)
         table.sort(items, function(a, b)
@@ -149,14 +145,6 @@ local function pick_project()
                 vim.cmd.edit(item.file)
             end,
         })
-    end)
-end
-
-local function new_project()
-    agentic_utils.create_project(function(slug, _, project_file)
-        require("sodium.agency.screen").focus_document()
-        vim.cmd.edit(project_file)
-        start_project_session(slug)
     end)
 end
 
@@ -684,7 +672,7 @@ exec agy acp]],
         {
             "<leader>an",
             function()
-                require("sodium.agency").new()
+                require("sodium.agency.new_session").start()
             end,
             mode = { "n" },
             desc = "Agency new session",
@@ -751,7 +739,9 @@ exec agy acp]],
         },
         {
             "<leader>aP",
-            new_project,
+            function()
+                require("sodium.agency.new_session").start(nil, { new_project = true })
+            end,
             mode = { "n" },
             desc = "Create project and start Agentic session",
         },

@@ -534,6 +534,7 @@ function Client:__request_params(method, params, context)
         local environment = vim.tbl_extend("force", vim.fn.environ(), meta.environment or {})
         environment.NVIM = vim.v.servername
         agency.environment, agency.backendId, agency.selection = environment, meta.backend_id, meta.selection
+        agency.project = meta.project
         if spec.source_session_id and not meta.backend_id then
             agency.inheritSessionId = spec.source_session_id
         end

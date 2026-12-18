@@ -95,7 +95,7 @@ function M.setup(deps)
     local function create(opts, callback)
         local agent = assert(client(), "Agency is not configured")
         local cwd = opts.cwd
-        local meta = { backend_id = opts.backend_id, selection = opts.selection, environment = opts.environment }
+        local meta = { backend_id = opts.backend_id, selection = opts.selection, environment = opts.environment, project = opts.project }
         local manager = start({ kind = "new", cwd = cwd and function() return cwd end, meta = meta }, agent, opts.focus)
         if not manager then
             if callback then callback({ code = "FAILED", message = "the session could not be shown" }) end

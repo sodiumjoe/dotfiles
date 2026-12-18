@@ -50,7 +50,15 @@ describe("Agency native commands", function()
             if mapping[1] == "<leader>an" then invoke = mapping[2] end
         end
         assert.is_function(invoke)
-        invoke()
+        local defaults = require("sodium.agency.new_session").defaults
+        local saved = vim.deepcopy(defaults)
+        defaults.list_projects = function(callback) callback({}) end
+        defaults.names = function(callback) callback({}) end
+        defaults.pick = function(_, done) done(nil) end
+        defaults.input = function(_, callback) callback(nil) end
+        local ok, err = pcall(invoke)
+        for key, value in pairs(saved) do defaults[key] = value end
+        assert.is_true(ok, err)
         f.flush()
         local result = choices()
         result.backends[1].defaults = { modeId = "agent-full-access", configValues = { reasoning_effort = "medium" } }

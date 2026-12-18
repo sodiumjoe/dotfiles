@@ -73,21 +73,26 @@ function M.list_projects(callback)
     end)
 end
 
-function M.create_project(callback)
+function M.create_project(callback, on_cancel)
+    on_cancel = on_cancel or function() end
     vim.ui.input({ prompt = "Project title: " }, function(title)
         if not title or title == "" then
-            return
+            return on_cancel()
         end
         local slug = M.slugify(title)
-        vim.system({ M.work_bin, "create-project", slug, title }, { text = true }, function(result)
+        local ok, err = pcall(vim.system, { M.work_bin, "create-project", slug, title }, { text = true }, function(result)
             vim.schedule(function()
                 if result.code ~= 0 then
                     vim.notify("create-project failed: " .. (result.stderr or ""), vim.log.levels.ERROR)
-                    return
+                    return on_cancel()
                 end
                 callback(slug, title, M.projects_dir .. slug .. "/project.md")
             end)
         end)
+        if not ok then
+            vim.notify("create-project failed: " .. tostring(err), vim.log.levels.ERROR)
+            on_cancel()
+        end
     end)
 end
 
