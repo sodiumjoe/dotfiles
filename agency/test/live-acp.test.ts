@@ -207,6 +207,80 @@ test("the editor names its agent over its connection", async t => {
   await f.verifyZeroSurvivors()
 })
 
+const seenProjects = async (f: { providerRequests(): Promise<Array<{ method?: string; params?: Record<string, unknown> }>> }, agentId: string) => (await f.providerRequests()).filter(frame => frame.method === "fixture/environment" && frame.params?.AGENCY_AGENT_ID === agentId).map(frame => frame.params?.CLAUDE_PROJECT)
+const rosterRow = async (c: { request(method: string, params: JsonObject): Promise<JsonObject> }, agentId: string) => ((await c.request("agency/roster", {})).agents as JsonObject[]).find(row => row.agentId === agentId)
+
+test("session/new with meta.project records the project on the row and the provider sees CLAUDE_PROJECT", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect({ CLAUDE_PROJECT: "inherited" })
+  await c.request("initialize", initialize)
+  const created = await c.request("session/new", { cwd: f.workspace, mcpServers: [], _meta: { agency: { version: 1, project: "agency-session-labels" } } })
+  const agentId = String(created.sessionId).slice(7)
+  assert.deepEqual(await seenProjects(f, agentId), ["agency-session-labels"])
+  assert.equal((await rosterRow(c, agentId))?.project, "agency-session-labels")
+  await f.verifyZeroSurvivors()
+})
+
+test("session/new without meta.project records nothing and the provider sees no CLAUDE_PROJECT, even when meta.environment and the connection environment carry one", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect({ CLAUDE_PROJECT: "inherited" })
+  await c.request("initialize", initialize)
+  const fromConnection = String((await c.request("session/new", { cwd: f.workspace, mcpServers: [] })).sessionId).slice(7)
+  const fromMeta = String((await c.request("session/new", { cwd: f.workspace, mcpServers: [], _meta: { agency: { version: 1, environment: { ...f.environment(), CLAUDE_PROJECT: "inherited" } } } })).sessionId).slice(7)
+  for (const agentId of [fromConnection, fromMeta]) {
+    assert.deepEqual(await seenProjects(f, agentId), [null])
+    assert.equal((await rosterRow(c, agentId))?.project, null)
+  }
+  await f.verifyZeroSurvivors()
+})
+
+test("session/new with an invalid meta.project fails with INVALID and launches nothing", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  await assert.rejects(c.request("session/new", { cwd: f.workspace, mcpServers: [], _meta: { agency: { version: 1, project: "Bad" } } }), (error: { message?: string; data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "INVALID" && error.message === "a project is a work project slug: lowercase letters, digits and hyphens, up to 64")
+  assert.deepEqual(await f.providerRequests(), [])
+  assert.deepEqual(await f.agents(), [])
+  await f.verifyZeroSurvivors()
+})
+
+test("agency/project sets and clears a project and returns the row", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  const agentId = String((await c.request("session/new", { cwd: f.workspace, mcpServers: [] })).sessionId).slice(7)
+  await c.request("agency/name", { agentId, name: "hubble" })
+  const set = await c.request("agency/project", { agentId, project: "dotfiles" })
+  assert.equal(set.state, "project")
+  assert.deepEqual([(set.agent as JsonObject).agentId, (set.agent as JsonObject).project, (set.agent as JsonObject).name], [agentId, "dotfiles", "hubble"])
+  assert.equal((await rosterRow(c, agentId))?.project, "dotfiles")
+  const cleared = await c.request("agency/project", { agentId, project: null })
+  assert.deepEqual([cleared.state, (cleared.agent as JsonObject).project, (cleared.agent as JsonObject).name], ["project", null, "hubble"])
+  assert.equal((await rosterRow(c, agentId))?.project, null)
+  await f.verifyZeroSurvivors()
+})
+
+test("agency/project puts the project on live and stopped rows", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  const { agentId } = await f.start()
+  await f.prompt(agentId, "hello")
+  assert.notEqual(((await c.request("agency/project", { agentId, project: "dotfiles" })).agent as JsonObject).live, null)
+  assert.equal((await rosterRow(c, agentId))?.project, "dotfiles")
+  await f.stop(agentId)
+  assert.deepEqual([(await rosterRow(c, agentId))?.live, (await rosterRow(c, agentId))?.project], [null, "dotfiles"])
+  const stopped = (await c.request("agency/project", { agentId, project: "agency" })).agent as JsonObject
+  assert.deepEqual([stopped.live, stopped.project], [null, "agency"])
+  assert.equal((await rosterRow(c, agentId))?.project, "agency")
+  await f.verifyZeroSurvivors()
+})
+
+test("agency/project rejects 'Bad' with INVALID and an unknown agent with NOT_FOUND", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  await c.request("initialize", initialize)
+  const agentId = String((await c.request("session/new", { cwd: f.workspace, mcpServers: [] })).sessionId).slice(7)
+  await assert.rejects(c.request("agency/project", { agentId, project: "Bad" }), (error: { data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "INVALID")
+  await assert.rejects(c.request("agency/project", { agentId: "00000000-0000-4000-8000-000000000999", project: "dotfiles" }), (error: { message?: string; data?: { agency?: { code?: string } } }) => error.data?.agency?.code === "NOT_FOUND" && error.message === "Session not found")
+  assert.equal((await rosterRow(c, agentId))?.project, null)
+  await f.verifyZeroSurvivors()
+})
+
 test("the editor reads an excerpt over its connection", async t => {
   const f = await liveHandlerFixture(t), c = await f.connect()
   await c.request("initialize", initialize)

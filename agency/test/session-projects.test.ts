@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import test from "node:test"
 import { RequestError } from "../src/live/errors.js"
-import { createSessionProjects, parseProject } from "../src/live/session-projects.js"
+import { createSessionProjects, parseProject, projectEnvironment } from "../src/live/session-projects.js"
 
 const A = "00000000-0000-4000-8000-00000000000a", B = "00000000-0000-4000-8000-00000000000b"
 async function fresh(t: { after(fn: () => Promise<void>): void }) {
@@ -79,4 +79,21 @@ test("parseProject rejects 'Bad', '-x', and a 65-character slug with the project
   for (const bad of ["Bad", "-x", "a".repeat(65)]) assert.throws(() => parseProject(bad), (error: unknown) => error instanceof RequestError && error.code === "INVALID" && error.message === message, bad)
   assert.equal(parseProject("a".repeat(64)), "a".repeat(64))
   assert.equal(parseProject("0-agency"), "0-agency")
+})
+
+test("projectEnvironment sets CLAUDE_PROJECT", () => {
+  assert.deepEqual(projectEnvironment({ PATH: "/bin" }, "dotfiles"), { PATH: "/bin", CLAUDE_PROJECT: "dotfiles" })
+  assert.deepEqual(projectEnvironment({ PATH: "/bin", CLAUDE_PROJECT: "stale" }, "dotfiles"), { PATH: "/bin", CLAUDE_PROJECT: "dotfiles" })
+})
+
+test("projectEnvironment removes a stale CLAUDE_PROJECT when the project is null", () => {
+  assert.deepEqual(projectEnvironment({ PATH: "/bin", CLAUDE_PROJECT: "stale" }, null), { PATH: "/bin" })
+  assert.deepEqual(projectEnvironment({ PATH: "/bin" }, null), { PATH: "/bin" })
+})
+
+test("projectEnvironment does not change its input", () => {
+  const environment = Object.freeze({ PATH: "/bin", CLAUDE_PROJECT: "stale" })
+  projectEnvironment(environment, "dotfiles")
+  projectEnvironment(environment, null)
+  assert.deepEqual(environment, { PATH: "/bin", CLAUDE_PROJECT: "stale" })
 })

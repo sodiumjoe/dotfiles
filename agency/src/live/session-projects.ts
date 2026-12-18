@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
+import type { LaunchEnvironment } from "../agent/environment.js"
 import { RequestError } from "./errors.js"
 
 export const PROJECT = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -26,6 +27,11 @@ async function load(file: string, known: (agentId: string) => boolean): Promise<
   if (typeof agents !== "object" || agents === null || Array.isArray(agents)) return projects
   for (const [agentId, project] of Object.entries(agents)) if (isProject(project) && known(agentId)) projects.set(agentId, project)
   return projects
+}
+
+export function projectEnvironment(environment: LaunchEnvironment, project: string | null): LaunchEnvironment {
+  const { CLAUDE_PROJECT: _, ...rest } = environment
+  return project === null ? rest : { ...rest, CLAUDE_PROJECT: project }
 }
 
 export async function createSessionProjects(input: { root: string; known?: (agentId: string) => boolean; failed?: (error: unknown) => void }): Promise<SessionProjects> {

@@ -4,7 +4,7 @@ import { withNativeSession, withoutAgencyMetadata, type ProviderSession } from "
 import type { AgentIndex, IndexEntry } from "../agent/agent-index.js"
 import type { NameStore } from "../names/store.js"
 import type { FocusTimes } from "./focus-times.js"
-import type { SessionProjects } from "./session-projects.js"
+import { projectEnvironment, type SessionProjects } from "./session-projects.js"
 import { readBackendConfig } from "../agent/backend-config.js"
 import { backendChoice } from "../agent/backend-selection.js"
 import type { LaunchContract } from "../agent/contracts.js"
@@ -256,7 +256,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
   function admit(agentId: string, identity: { backendId: ProviderId; cwd: string; origin: "new" | "import"; createdAt: string; indexed: boolean; title: string | null; lastActivityAt: string | null }, request: LaunchRequest, kind: "started" | "restored", wanted?: Promise<RecordedSettings>): LiveAgent {
     const tuple = { agentId, handlerGeneration: generation, providerGeneration: randomUUID() }
     const agent: LiveAgent = { agentId, ...identity, tuple, phase: "starting", launched: Promise.resolve(), ready: Promise.resolve(undefined as never), controller: new AbortController(), conversation: createConversation(tuple), echo: createEchoFilter(), running: new Set(), prompts: new Set(), configuring: 0, listeners: new Set() }
-    agent.launched = launchAgent(agent, request, launcher)
+    agent.launched = launchAgent(agent, request.restore ? { ...request, environment: projectEnvironment(request.environment, input.projects.get(agentId)) } : request, launcher)
     void agent.launched.then(() => table.touch(), () => undefined)
     agent.ready = agent.launched.then(async () => {
       if (wanted) await reapply(agent, await wanted)
@@ -381,7 +381,7 @@ export function createLiveCore(input: LiveCoreInput, dependencies: LiveCoreDepen
         table.touch()
         const found = await roster.row(table, agentId)
         if (!found) throw new RequestError("NOT_FOUND", "Session not found")
-        return projected(found)
+        return withNames([projected(found)], await input.names.list())[0]!
       })
     },
     async agents() { return withNames(withProjects(await roster.rows(table), input.projects), await input.names.list()) },

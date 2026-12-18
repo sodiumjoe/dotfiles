@@ -15,6 +15,8 @@ import { parsePermissionRef, type PermissionRef } from "../agent/permission-type
 import type { OfferStore } from "../delegation/offer-store.js"
 import type { ParentLink } from "../delegation/outbox.js"
 import { RequestError, requestFailure } from "../live/errors.js"
+import type { EventLog } from "../handler/event-log.js"
+import { parseProject, projectEnvironment } from "../live/session-projects.js"
 import type { Naming } from "../names/naming.js"
 import { parseName } from "../names/store.js"
 import { AcpError, parseAcpFrame, parseAgencyMeta, parseLogicalSessionId, type RpcId } from "./protocol.js"
@@ -31,7 +33,7 @@ export function liveAcpError(requestId: RpcId | null, error: unknown): JsonObjec
   return { jsonrpc: "2.0", id: requestId, error: { code: -32000, message: failure.message, data: { agency: failure } } }
 }
 
-export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
+export function createLiveRouter(input: { core: LiveCore; remotes?: () => RemoteHost[]; requests?: RemoteRequests; connectionId: string; send(frame: JsonObject): void; environment?: LaunchEnvironment; hostId?: string; offers?: OfferStore; naming?: Pick<Naming, "name">; events?: Pick<EventLog, "append">; decideChild?(parent: ParentLink, ref: PermissionRef, optionId: string): Promise<JsonObject> }): { receive(frame: JsonObject): Promise<void>; close(): void } {
   const { core } = input, bindings = new Map<string, Binding>(), pending = new Map<RpcId, symbol>(), loads = new Map<string, symbol>()
   let initialized = false, closed = false, prompts = false, messagePrompts = false
   const send = (frame: JsonObject): void => { if (!closed) input.send(frame) }
@@ -161,6 +163,10 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
       if (!input.naming) throw new RequestError("UNAVAILABLE", "names are unavailable")
       return json({ state: "named", agent: await input.naming.name({ target: agentId, name }) })
     }
+    if (method === "agency/project") {
+      const agentId = checked(() => id(params.agentId)), project = params.project === null ? null : parseProject(params.project)
+      return json({ state: "project", agent: await core.setProject(agentId, project) })
+    }
     if (method === "agency/approvals") return json(await remote().approvals())
     if (method === "agency/decide") {
       const ref = checked(() => parsePermissionRef(params.ref))
@@ -198,8 +204,8 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
         _meta: { agency: { version: 1, recordVersion: 3, backendId: row.backendId, model: row.live?.model ?? null, phase: row.live ? "ready" : "stopped", nativeSessionId: null, unavailable: false } } })) }
     }
     if (method === "session/new") {
-      const cwd = checked(() => absolutePath(params.cwd)), meta = parseAgencyMeta(params, ["commandId", "backendId", "inheritSessionId", "selection", "environment", "editor"])
-      const address = editorAddress(meta) ?? null
+      const cwd = checked(() => absolutePath(params.cwd)), meta = parseAgencyMeta(params, ["commandId", "backendId", "inheritSessionId", "selection", "environment", "editor", "project"])
+      const address = editorAddress(meta) ?? null, project = meta.project === undefined ? null : parseProject(meta.project)
       if (!Array.isArray(params.mcpServers)) throw new AcpError(-32602, "MCP server list required")
       checked(() => sessionInputs(cwd, params))
       if (meta.backendId !== undefined && meta.inheritSessionId !== undefined) throw new AcpError(-32602, "Ambiguous backend selection")
@@ -209,8 +215,9 @@ export function createLiveRouter(input: { core: LiveCore; remotes?: () => Remote
         live(logical, binding); backendId = binding.observation!.backendId
       }
       const settings = meta.selection === undefined ? undefined : checked(() => parseRequestedSettings(meta.selection))
-      const environment = checked(() => parseLaunchEnvironment(meta.environment ?? input.environment ?? {}))
+      const environment = projectEnvironment(checked(() => parseLaunchEnvironment(meta.environment ?? input.environment ?? {})), project)
       const target = await core.create({ cwd, ...(backendId ? { backendId } : {}), ...(settings ? { settings } : {}), environment, nativeParams: params })
+      if (project !== null) await core.setProject(target.agentId, project).catch(error => input.events?.append({ type: "session_project_write_failed", agentId: target.agentId, message: (error instanceof Error ? error.message : String(error)).slice(0, 512) }))
       return attach("agency:" + target.agentId, target, address)
     }
     if (method === "session/load") {

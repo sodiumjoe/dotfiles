@@ -114,3 +114,18 @@ test("a live agent's title and last activity come from memory, so its session fi
   assert.deepEqual([live.title, live.lastActivityAt, live.live?.activity], ["hello", stopped.lastActivityAt, "idle"])
   await f.verifyZeroSurvivors()
 })
+
+test("a restored agent's provider environment has CLAUDE_PROJECT from its stored project, and none when it has no project and the restoring environment has one", async t => {
+  const f = await liveHandlerFixture(t), c = await f.connect()
+  const clean = Object.fromEntries(Object.entries(f.environment()).filter(([key]) => key !== "CLAUDE_PROJECT")), stale = { ...clean, CLAUDE_PROJECT: "stale" }
+  await c.request("initialize", { protocolVersion: 1, clientCapabilities: {} })
+  const projected = await f.start({ environment: clean }), plain = await f.start({ environment: clean })
+  for (const agentId of [projected.agentId, plain.agentId]) { await f.prompt(agentId, "hello"); await f.stop(agentId) }
+  await c.request("agency/project", { agentId: projected.agentId, project: "agency-session-labels" })
+  await f.request({ op: "restore", agentId: projected.agentId, environment: stale })
+  await f.start({ agentId: plain.agentId, environment: stale })
+  const seen = async (agentId: string) => (await f.providerRequests()).filter(frame => frame.method === "fixture/environment" && frame.params?.AGENCY_AGENT_ID === agentId).map(frame => frame.params?.CLAUDE_PROJECT)
+  assert.deepEqual(await seen(projected.agentId), [null, "agency-session-labels"])
+  assert.deepEqual(await seen(plain.agentId), [null, null])
+  await f.verifyZeroSurvivors()
+})
