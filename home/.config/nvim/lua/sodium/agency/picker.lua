@@ -96,7 +96,7 @@ function M.current(agents, callback)
 end
 
 function M.open(controller)
-    local base = "Agency active agents"
+    local base = "Agency sessions"
     local closed, local_pending = false, true
     local picker, local_generation, publication
     local local_rows, local_error = {}, nil
@@ -104,10 +104,12 @@ function M.open(controller)
     local function render()
         progress()
         if closed or local_pending or not picker then return end
-        local items, diagnostics, active = {}, {}, controller.snapshot()
+        local items, stopped, diagnostics, active = {}, {}, {}, controller.snapshot()
         for _, row in ipairs(local_rows) do
             local target = Control.target(row)
-            if (row.record.phase == "ready" and row.live or vim.tbl_contains({ "starting", "stopping" }, row.record.phase))
+            if row.record.phase == "stopped" then
+                stopped[#stopped + 1] = List.item(row, { status = "Stopped" })
+            elseif (row.record.phase == "ready" and row.live or vim.tbl_contains({ "starting", "stopping" }, row.record.phase))
                 and target and target.handlerGeneration == local_generation then
                 local item = row_item(row, active)
                 item.text = "[local] · " .. item.search_text .. " · " .. item.status
@@ -118,10 +120,13 @@ function M.open(controller)
             diagnostics[#diagnostics + 1] = diagnostic_item("local", local_error.message or local_error.code or "Unavailable", local_error)
         end
         List.order(items)
+        List.order(stopped)
+        for _, item in ipairs(stopped) do item.stopped = true end
+        vim.list_extend(items, stopped)
         vim.list_extend(items, diagnostics)
         picker._agency_label_width = 7
         for _, item in ipairs(items) do
-            item.group = item.issue and 1 or 0
+            item.group = item.issue and 2 or item.stopped and 1 or 0
             picker._agency_label_width = math.max(picker._agency_label_width, vim.fn.strdisplaywidth(item.label) + 2)
         end
         local selected = picker.list.win:valid() and picker:current()
@@ -131,7 +136,7 @@ function M.open(controller)
         picker:find({ refresh = true })
     end
     local function load_local()
-        controller.page({ active = true }, function(err, result)
+        controller.page({}, function(err, result)
             if closed then return end
             if err then local_rows, local_error = {}, err
             else local_rows, local_error, local_generation = result.agents, nil, result.handlerGeneration end
@@ -143,10 +148,21 @@ function M.open(controller)
     local function actionable(item)
         return item and item.view ~= nil
     end
+    local function restore(p, item)
+        local id = item.view.record.definition.agentId
+        local valid = controller.selection_guard and controller.selection_guard() or function() return true end
+        after_close(p, valid, function()
+            vim.ui.select({ "Cancel", "Restore" }, { prompt = "Restore saved session with a new provider process?" }, vim.schedule_wrap(function(choice)
+                if choice ~= "Restore" or not valid() then return end
+                controller.restore(id)
+            end))
+        end, controller.notify)
+    end
     local function attach(p, item)
         if publication then return end
         local row = item and item.view
         if not actionable(item) then inspect(item); return end
+        if item.stopped then restore(p, item); return end
         if row.record.phase == "ready" and row.live then
             local id, selected = row.record.definition.agentId, vim.deepcopy(row)
             local valid = controller.selection_guard and controller.selection_guard() or function() return true end
@@ -178,7 +194,7 @@ function M.open(controller)
             attach = function(p) attach(p, p:current()) end,
             stop = function(p)
                 local item = p:current()
-                if actionable(item) and item.view then
+                if actionable(item) and not item.stopped then
                     if publication then return end
                     local selected = vim.deepcopy(item.view)
                     local valid = controller.selection_guard and controller.selection_guard() or function() return true end
@@ -186,7 +202,7 @@ function M.open(controller)
                         function() controller.stop(selected) end, controller.notify)
                 else inspect(item) end
             end,
-            help = function() controller.notify("Enter/C-a attach ready; C-s stop local selected; ? help. Reopen <leader>af for a fresh snapshot. Disconnected and transitional rows are inspectable. Saved sessions: <leader>ar. New session: <leader>an.") end,
+            help = function() controller.notify("Enter/C-a attach ready or restore stopped; C-s stop local selected; ? help. Reopen <leader>af for a fresh snapshot. Disconnected, transitional and stopped-row stop requests only inspect. New session: <leader>an.") end,
         },
         win = { input = { keys = { ["<C-a>"] = { "attach", mode = { "n", "i" } }, ["<C-s>"] = { "stop", mode = { "n", "i" } },
             ["?"] = { "help", mode = "n" } } }, list = { keys = { ["<C-s>"] = "stop" } } },

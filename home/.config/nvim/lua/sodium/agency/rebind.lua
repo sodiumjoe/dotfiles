@@ -72,7 +72,7 @@ end
 
 function M.describe(summary)
     local text = summary.rebound .. " session" .. (summary.rebound == 1 and "" or "s") .. " rebound"
-    if #summary.stopped > 0 then text = text .. ", " .. #summary.stopped .. (#summary.stopped == 1 and " session's agent is" or " sessions' agents are") .. " stopped; reopen with <leader>ar" end
+    if #summary.stopped > 0 then text = text .. ", " .. #summary.stopped .. (#summary.stopped == 1 and " session's agent is" or " sessions' agents are") .. " stopped; reopen with <leader>af" end
     if #summary.missing > 0 then text = text .. ", " .. #summary.missing .. " without a known agent; start a new session" end
     if #summary.failed > 0 then
         local reasons = {}

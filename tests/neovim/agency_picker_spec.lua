@@ -260,13 +260,165 @@ describe("Agency active-agent snapshot", function()
         local pending
         local controller = local_controller({ page = function(_, callback) pending = callback end })
         local picker = open(controller)
-        assert.is_true(vim.wait(1000, function() return picker.title == "Agency active agents (loading…)" end))
+        assert.is_true(vim.wait(1000, function() return picker.title == "Agency sessions (loading…)" end))
         local a, b, c = row("agent-a"), row("agent-b"), row("agent-c")
         a.record.lastActivityAt, b.record.lastActivityAt = "2026-11-12T00:00:00Z", "2026-11-13T00:00:00Z"
         pending(nil, { agents = { a, b, c }, handlerGeneration = "handler" })
         settle(picker, 3)
-        assert.are.equal("Agency active agents", picker.title)
+        assert.are.equal("Agency sessions", picker.title)
         assert.are.same({ "agent-b", "agent-a", "agent-c" }, { picker.list:get(1).id, picker.list:get(2).id, picker.list:get(3).id })
+    end)
+
+    local function stopped_row(id, activity)
+        local value = row(id)
+        value.live, value.record.phase, value.record.launch = false, "stopped", vim.NIL
+        value.record.lastActivityAt = activity
+        return value
+    end
+
+    local function ids(picker)
+        local list = {}
+        for index = 1, picker:count() do list[#list + 1] = picker.list:get(index).id end
+        return list
+    end
+
+    it("lists open sessions before stopped ones regardless of recency", function()
+        local open_old, open_new = row("open-old"), row("open-new")
+        open_old.record.lastActivityAt, open_new.record.lastActivityAt = "2026-11-01T00:00:00Z", "2026-11-02T00:00:00Z"
+        local picker = open(local_controller({
+            page = function(_, callback)
+                callback(nil, { handlerGeneration = "handler", agents = {
+                    stopped_row("stopped-new", "2026-11-20T00:00:00Z"), open_old,
+                    stopped_row("stopped-old", "2026-11-10T00:00:00Z"), open_new,
+                } })
+            end,
+        }))
+        settle(picker, 4)
+        assert.are.same({ "open-new", "open-old", "stopped-new", "stopped-old" }, ids(picker))
+        assert.are.equal("Stopped", picker.list:get(3).status)
+        assert.are.equal(0, picker.list:get(1).group)
+        assert.are.equal(1, picker.list:get(3).group)
+    end)
+
+    it("keeps open sessions above stopped ones while filtering", function()
+        local picker = open(local_controller({
+            page = function(_, callback)
+                callback(nil, { handlerGeneration = "handler", agents = { stopped_row("shared-stopped", "2026-11-20T00:00:00Z"), row("shared-open") } })
+            end,
+        }))
+        settle(picker, 2)
+        picker.input:set("shared")
+        picker:find({ refresh = false })
+        settle(picker, 2)
+        assert.are.same({ "shared-open", "shared-stopped" }, ids(picker))
+    end)
+
+    local function stopped_controller(extra)
+        local calls = { restored = {}, stopped = {}, attached = {} }
+        local controller = local_controller(vim.tbl_extend("force", {
+            page = function(_, callback)
+                callback(nil, { handlerGeneration = "handler", agents = { row("live"), stopped_row("closed", "2026-11-13T00:00:00Z") } })
+            end,
+            restore = function(id) calls.restored[#calls.restored + 1] = id end,
+            stop = function(selected) calls.stopped[#calls.stopped + 1] = selected end,
+            attach = function(id) calls.attached[#calls.attached + 1] = id end,
+        }, extra or {}))
+        return controller, calls
+    end
+
+    local function ask(answer)
+        local prompts = {}
+        local original = vim.ui.select
+        vim.ui.select = function(choices, options, callback)
+            prompts[#prompts + 1] = { choices = choices, prompt = options.prompt }
+            callback(answer)
+        end
+        return prompts, function() vim.ui.select = original end
+    end
+
+    it("asks before restoring a stopped session and restores on Restore", function()
+        local controller, calls = stopped_controller()
+        local prompts, reset = ask("Restore")
+        local picker = open(controller)
+        settle(picker, 2)
+        picker.list:view(2)
+        picker.opts.confirm(picker, picker:current())
+        local ok, failure = pcall(function()
+            assert.is_true(vim.wait(1000, function() return #calls.restored == 1 end))
+            assert.are.equal("closed", calls.restored[1])
+            assert.are.equal("Restore saved session with a new provider process?", prompts[1].prompt)
+            assert.are.same({ "Cancel", "Restore" }, prompts[1].choices)
+            assert.are.equal(0, #calls.attached)
+        end)
+        reset()
+        assert.is_true(ok, failure)
+    end)
+
+    it("does not restore a stopped session on Cancel", function()
+        local controller, calls = stopped_controller()
+        local prompts, reset = ask("Cancel")
+        local picker = open(controller)
+        settle(picker, 2)
+        picker.list:view(2)
+        picker.opts.confirm(picker, picker:current())
+        local ok, failure = pcall(function()
+            assert.is_true(vim.wait(1000, function() return #prompts == 1 end))
+            drain(picker)
+            assert.are.equal(0, #calls.restored)
+            assert.are.equal(0, #calls.attached)
+        end)
+        reset()
+        assert.is_true(ok, failure)
+    end)
+
+    it("still attaches a ready row without asking to restore", function()
+        local controller, calls = stopped_controller()
+        local prompts, reset = ask("Restore")
+        local picker = open(controller)
+        settle(picker, 2)
+        picker.opts.confirm(picker, picker:current())
+        local ok, failure = pcall(function()
+            assert.is_true(vim.wait(1000, function() return #calls.attached == 1 end))
+            assert.are.equal("live", calls.attached[1])
+            assert.are.equal(0, #prompts)
+            assert.are.equal(0, #calls.restored)
+        end)
+        reset()
+        assert.is_true(ok, failure)
+    end)
+
+    it("does not stop a stopped row", function()
+        local inspected = {}
+        local controller, calls = stopped_controller({ notify = function(message) inspected[#inspected + 1] = message end })
+        local picker = open(controller)
+        settle(picker, 2)
+        picker.list:view(2)
+        assert.are.equal("closed", picker:current().id)
+        stop_mapping(picker, "input", "n")()
+        local done = false
+        vim.schedule(function() done = true end)
+        assert.is_true(vim.wait(1000, function() return done end, 5))
+        assert.are.equal(0, #calls.stopped)
+        assert.are.equal(1, #inspected)
+        assert.is_false(picker.closed == true)
+    end)
+
+    it("lists stopped agents from one roster read without cancelling a pending attach", function()
+        local control = require("fixtures.agency_control")
+        local transport = control.operations()
+        local attached
+        transport.operations.attach(control.target_a, function(err, manager) attached = { err = err, manager = manager } end)
+        local picker = open({ page = transport.operations.page, excerpt = function() end, notify = function() end })
+        local roster = control.roster({ control.row(control.target_a), control.row(control.target_b, false) })
+        local reads = vim.tbl_filter(function(call) return call.argv[1] == "agents" end, transport.calls)
+        reads[#reads].answered = true
+        reads[#reads].callback(nil, { handlerGeneration = vim.NIL, result = roster })
+        assert.is_true(vim.wait(1000, function() return picker.list:count() >= 1 and not picker:is_active() end))
+        assert.is_nil(attached)
+        while transport.pending("agents") do transport.answer("agents", roster) end
+        assert.is_nil(attached.err)
+        assert.are.equal(1, #transport.opened)
+        for _, call in ipairs(transport.calls) do assert.is_false(vim.tbl_contains({ "status", "start", "restore" }, call.argv[1])) end
     end)
 
     it("previews the conversation through the controller and ignores replies after close", function()

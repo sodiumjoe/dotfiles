@@ -703,7 +703,7 @@ exec agy acp]],
                 require("sodium.agency").roster()
             end,
             mode = { "n" },
-            desc = "Agency active agents",
+            desc = "Agency sessions",
         },
         {
             "<leader>aj",
@@ -720,14 +720,6 @@ exec agy acp]],
             end,
             mode = { "n" },
             desc = "Agency stop observed agent",
-        },
-        {
-            "<leader>ar",
-            function()
-                require("sodium.agentic_sessions").show_picker()
-            end,
-            mode = { "n" },
-            desc = "Agency saved sessions",
         },
         {
             "<leader>aR",
