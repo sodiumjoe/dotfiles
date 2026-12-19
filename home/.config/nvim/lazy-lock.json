@@ -1,5 +1,5 @@
 {
-  "agentic.nvim": { "branch": "sodium", "commit": "ff33dc52b24361ee82590775e2cec88cb4e1e884" },
+  "agentic.nvim": { "branch": "sodium", "commit": "5b64e7eac356a2a285dcbced90dd0306f25d6c0d" },
   "blink.cmp": { "branch": "main", "commit": "78336bc89ee5365633bcf754d93df01678b5c08f" },
   "conflict-marker.vim": { "branch": "master", "commit": "62742b2ffe7a433988759c67b5c5a22eff74a14b" },
   "friendly-snippets": { "branch": "main", "commit": "6cd7280adead7f586db6fccbd15d2cac7e2188b9" },
