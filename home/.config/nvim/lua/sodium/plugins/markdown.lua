@@ -125,7 +125,7 @@ return {
             file_types = { "markdown", "AgenticChat" },
             overrides = {
                 filetype = {
-                    AgenticChat = { pipe_table = { border_virtual = true } },
+                    AgenticChat = { pipe_table = { border_virtual = false } },
                 },
             },
             ignore = function(buf)
